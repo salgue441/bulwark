@@ -1,0 +1,152 @@
+"""Detector registry, checkpoint loading and head saving.
+
+Detectors are looked up by :attr:`DetectorConfig.name`. Adding one is a new builder decorated
+with :func:`register_detector`; :func:`build_detector` never grows a branch.
+"""
+
+from collections.abc import Callable
+from pathlib import Path
+
+import torch
+
+from bulwark.config import DetectorConfig
+from bulwark.models.backbones import ClipBackbone, TimmBackbone, TinyBackbone
+from bulwark.models.base import Detector
+
+type DetectorBuilder = Callable[[DetectorConfig], Detector]
+"""Builds a detector from its config, before input-size overrides and checkpoints."""
+
+UNIVFD_MODEL = "ViT-L-14"
+"""``open_clip`` architecture of UnivFD."""
+
+UNIVFD_WEIGHTS = "openai"
+"""``open_clip`` weights tag of UnivFD."""
+
+COMMFOR_BACKBONE = "vit_small_patch16_384"
+"""``timm`` model of Community Forensics, used when the config names no backbone."""
+
+_HEAD_PREFIXES = ("", "head.", "fc.")
+_HEAD_KEYS = {"weight", "bias"}
+_DETECTOR_PREFIXES = {"backbone", "head"}
+
+_BUILDERS: dict[str, DetectorBuilder] = {}
+
+
+def register_detector(name: str) -> Callable[[DetectorBuilder], DetectorBuilder]:
+    """Register a detector builder under ``name``.
+
+    Args:
+        name: Registry key, matched against ``DetectorConfig.name``.
+
+    Returns:
+        A decorator that registers the builder and returns it unchanged. Registering a name
+        again replaces the earlier builder.
+    """
+
+    def decorator(builder: DetectorBuilder) -> DetectorBuilder:
+        _BUILDERS[name] = builder
+        return builder
+
+    return decorator
+
+
+def build_detector(config: DetectorConfig) -> Detector:
+    """Build the detector a config describes.
+
+    ``config.input_size`` overrides the backbone's input size, and ``config.checkpoint`` is
+    loaded with :func:`load_checkpoint` after building.
+
+    Args:
+        config: The detector config.
+
+    Returns:
+        The detector.
+
+    Raises:
+        KeyError: If ``config.name`` is not registered; the message lists the known names.
+        ValueError: If the config is incomplete for that detector or the checkpoint is not
+            recognised.
+        ImportError: If the detector needs the ``models`` extra and it is not installed.
+    """
+    try:
+        builder = _BUILDERS[config.name]
+    except KeyError:
+        known = ", ".join(sorted(_BUILDERS))
+        raise KeyError(f"unknown detector {config.name!r}; known detectors: {known}") from None
+    detector = builder(config)
+    if config.input_size is not None:
+        detector.backbone.input_size = config.input_size
+    if config.checkpoint is not None:
+        load_checkpoint(detector, config.checkpoint)
+    return detector
+
+
+def load_checkpoint(detector: Detector, path: Path) -> None:
+    """Load weights into a detector.
+
+    Accepts a head-only state dict (``weight``/``bias``, ``head.weight``/``head.bias`` or
+    ``fc.weight``/``fc.bias``) or a full detector state dict (``backbone.*`` and ``head.*``).
+
+    Args:
+        detector: The detector to load into, in place.
+        path: A ``torch.save``-d state dict.
+
+    Raises:
+        ValueError: If the keys match neither layout.
+        RuntimeError: If the keys match but the tensor shapes do not.
+    """
+    state: dict[str, torch.Tensor] = torch.load(path, map_location="cpu", weights_only=True)
+    for prefix in _HEAD_PREFIXES:
+        head_state = {
+            key.removeprefix(prefix): value
+            for key, value in state.items()
+            if key.startswith(prefix)
+        }
+        if len(head_state) == len(state) and set(head_state) == _HEAD_KEYS:
+            detector.head.load_state_dict(head_state)
+            return
+    if {key.partition(".")[0] for key in state} == _DETECTOR_PREFIXES:
+        detector.load_state_dict(state)
+        return
+    raise ValueError(
+        f"checkpoint {path} is neither a head-only nor a full detector state dict; "
+        f"keys: {sorted(state)[:8]}"
+    )
+
+
+def save_head(detector: Detector, path: Path) -> None:
+    """Save the head's parameters as ``head.weight`` and ``head.bias``.
+
+    Parent directories are created.
+
+    Args:
+        detector: The detector whose head is saved.
+        path: Destination file.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    state = {f"head.{key}": value for key, value in detector.head.state_dict().items()}
+    torch.save(state, path)
+
+
+@register_detector("tiny")
+def _build_tiny(config: DetectorConfig) -> Detector:
+    return Detector(TinyBackbone())
+
+
+@register_detector("univfd")
+def _build_univfd(config: DetectorConfig) -> Detector:
+    weights = UNIVFD_WEIGHTS if config.pretrained else None
+    return Detector(ClipBackbone.from_open_clip(UNIVFD_MODEL, weights))
+
+
+@register_detector("probe")
+def _build_probe(config: DetectorConfig) -> Detector:
+    if config.backbone is None:
+        raise ValueError("the probe detector needs a timm model name in detector.backbone")
+    return Detector(TimmBackbone.from_timm(config.backbone, pretrained=config.pretrained))
+
+
+@register_detector("commfor")
+def _build_commfor(config: DetectorConfig) -> Detector:
+    model_name = config.backbone or COMMFOR_BACKBONE
+    return Detector(TimmBackbone.from_timm(model_name, pretrained=config.pretrained))
