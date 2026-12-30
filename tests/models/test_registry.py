@@ -165,3 +165,8 @@ def test_save_head_round_trips_through_load_checkpoint(make_tiny_detector, tmp_p
     load_checkpoint(target, path)
 
     _assert_same_head(target, source)
+
+
+def test_build_probe_without_backbone_raises_value_error():
+    with pytest.raises(ValueError):
+        build_detector(DetectorConfig(name="probe"))

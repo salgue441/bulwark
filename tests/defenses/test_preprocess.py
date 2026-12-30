@@ -141,3 +141,8 @@ def test_images_in_a_batch_get_different_seeds(detector, images):
         logits = defended(repeated)
 
     assert len(set(logits.tolist())) == 4
+
+
+def test_straight_through_rejects_shape_change(images):
+    with pytest.raises(ValueError):
+        straight_through(images, lambda x: x.mean(dim=(2, 3), keepdim=True))
