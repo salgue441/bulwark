@@ -1,3 +1,4 @@
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -9,13 +10,15 @@ from bulwark.config import (
     DetectorConfig,
     ExperimentConfig,
     JpegOp,
+    SplitFractions,
     config_hash,
 )
-from bulwark.data.manifest import assign_splits, read_manifest
+from bulwark.data.manifest import ManifestRow, assign_splits, read_manifest, write_manifest
 from bulwark.evaluate import load_split, run_experiment
 from bulwark.models.base import Detector
 from bulwark.models.registry import build_detector
 from bulwark.results import RunRecord
+from bulwark.seeding import derive_seed
 
 PGD = AttackConfig(kind="pgd", steps=2, adaptive=False)
 
@@ -61,7 +64,7 @@ def test_load_split_returns_requested_split_and_manifest_root(
     assert root == data.manifest.parent
 
 
-def test_load_split_truncates_to_max_images(base_config: ExperimentConfig) -> None:
+def test_load_split_caps_at_max_images_within_the_split(base_config: ExperimentConfig) -> None:
     data = base_config.data
     full = assign_splits(read_manifest(data.manifest), data.splits, data.split_seed)["test"]
     limited = DataConfig(**{**data.model_dump(), "max_images": 3})
@@ -69,7 +72,126 @@ def test_load_split_truncates_to_max_images(base_config: ExperimentConfig) -> No
     rows, _ = load_split(limited, "test")
 
     assert len(full) > 3
-    assert rows == full[:3]
+    assert len(rows) == 3
+    assert set(rows) <= set(full)
+
+
+# Every row lands in the test split, so these cases exercise only the max_images subset.
+ALL_TEST = SplitFractions(train=0.0, val=0.0, test=1.0)
+GENERATORS = ("gen_a", "gen_b", "gen_c", "gen_d")
+
+
+def _manifest(tmp_path: Path, *, fakes_per_generator: int, reals: int) -> Path:
+    # "fake/..." sorts before "real/...", and gen_a before the other generators, so the first
+    # rows by path are all generated images from a single generator.
+    rows = [
+        ManifestRow(f"fake/{generator}/{index:03d}.png", 1, "lab", generator)
+        for generator in GENERATORS
+        for index in range(fakes_per_generator)
+    ] + [ManifestRow(f"real/{index:03d}.png", 0, "photos", "camera") for index in range(reals)]
+    path = tmp_path / "manifest.csv"
+    write_manifest(rows, path)
+    return path
+
+
+def _capped(manifest: Path, max_images: int, split_seed: int = 0) -> DataConfig:
+    return DataConfig(
+        manifest=manifest, splits=ALL_TEST, split_seed=split_seed, max_images=max_images
+    )
+
+
+def _labels(rows: list[ManifestRow]) -> list[int]:
+    return sorted(row.label for row in rows)
+
+
+def _first_by_subsample_order(
+    rows: list[ManifestRow], label: int, count: int, split_seed: int
+) -> list[ManifestRow]:
+    of_label = [row for row in rows if row.label == label]
+    return sorted(of_label, key=lambda row: derive_seed(split_seed, "subsample", row.path))[:count]
+
+
+def test_load_split_max_images_is_class_balanced(tmp_path: Path) -> None:
+    manifest = _manifest(tmp_path, fakes_per_generator=5, reals=20)
+
+    rows, _ = load_split(_capped(manifest, 10), "test")
+
+    assert _labels(rows) == [0] * 5 + [1] * 5
+
+
+def test_load_split_max_images_fills_a_label_shortfall_from_the_other_label(
+    tmp_path: Path,
+) -> None:
+    manifest = _manifest(tmp_path, fakes_per_generator=5, reals=2)
+
+    rows, _ = load_split(_capped(manifest, 10), "test")
+
+    assert _labels(rows) == [0] * 2 + [1] * 8
+
+
+def test_load_split_max_images_above_split_size_keeps_every_row(tmp_path: Path) -> None:
+    manifest = _manifest(tmp_path, fakes_per_generator=1, reals=2)
+
+    rows, _ = load_split(_capped(manifest, 10), "test")
+
+    assert rows == read_manifest(manifest)
+
+
+def test_load_split_max_images_rows_are_sorted_by_path(tmp_path: Path) -> None:
+    manifest = _manifest(tmp_path, fakes_per_generator=5, reals=20)
+
+    rows, _ = load_split(_capped(manifest, 10), "test")
+
+    assert [row.path for row in rows] == sorted(row.path for row in rows)
+
+
+def test_load_split_max_images_is_deterministic(tmp_path: Path) -> None:
+    manifest = _manifest(tmp_path, fakes_per_generator=5, reals=20)
+
+    first, _ = load_split(_capped(manifest, 10), "test")
+    second, _ = load_split(_capped(manifest, 10), "test")
+
+    assert first == second
+
+
+def test_load_split_max_images_subset_depends_on_split_seed(tmp_path: Path) -> None:
+    manifest = _manifest(tmp_path, fakes_per_generator=5, reals=20)
+
+    seed_zero, _ = load_split(_capped(manifest, 10, split_seed=0), "test")
+    seed_one, _ = load_split(_capped(manifest, 10, split_seed=1), "test")
+
+    assert set(seed_zero) != set(seed_one)
+
+
+@pytest.mark.parametrize("split_seed", [0, 7])
+def test_load_split_max_images_picks_rows_in_subsample_seed_order(
+    tmp_path: Path, split_seed: int
+) -> None:
+    manifest = _manifest(tmp_path, fakes_per_generator=5, reals=20)
+    every_row = read_manifest(manifest)
+    expected = sorted(
+        _first_by_subsample_order(every_row, 1, 4, split_seed)
+        + _first_by_subsample_order(every_row, 0, 4, split_seed),
+        key=lambda row: row.path,
+    )
+
+    rows, _ = load_split(_capped(manifest, 8, split_seed=split_seed), "test")
+
+    assert rows == expected
+
+
+def test_load_split_max_images_is_not_the_first_rows_by_path(tmp_path: Path) -> None:
+    manifest = _manifest(tmp_path, fakes_per_generator=5, reals=20)
+    every_row = read_manifest(manifest)
+    first_fakes_by_path = [row for row in every_row if row.label == 1][:4]
+
+    rows, _ = load_split(_capped(manifest, 8), "test")
+    fakes = [row for row in rows if row.label == 1]
+
+    assert len(fakes) == 4
+    assert fakes != first_fakes_by_path
+    # The subset spans generators instead of the alphabetically first directory.
+    assert len({row.generator for row in fakes}) > 1
 
 
 # --- run_experiment --------------------------------------------------------------------------

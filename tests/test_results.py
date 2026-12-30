@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from bulwark import results
 from bulwark.results import (
     RunRecord,
     append_record,
@@ -166,6 +167,63 @@ def test_summarize_runs_separates_cells_that_differ_in_a_grouping_field(
     base = make_record(seed=0)
     other = base.model_copy(update={**field, "seed": 1})
     assert len(summarize_runs([base, other])) == 2
+
+
+def test_summarize_runs_separates_cells_that_differ_only_in_config_hash() -> None:
+    base = make_record(seed=0)
+    other = base.model_copy(update={"config_hash": "fedcba987654", "run_id": "other"})
+
+    rows = summarize_runs([base, other])
+
+    assert len(rows) == 2
+    assert {row.config_hash for row in rows} == {"0123456789ab", "fedcba987654"}
+    assert all(row.n_seeds == 1 for row in rows)
+
+
+def test_summarize_runs_counts_a_rerun_seed_once_with_the_latest_record_winning() -> None:
+    older = make_record(seed=0, auroc=0.2).model_copy(
+        update={"run_id": "old", "timestamp": "2026-01-01T00:00:00+00:00"}
+    )
+    newer = make_record(seed=0, auroc=0.9).model_copy(
+        update={"run_id": "new", "timestamp": "2026-03-01T00:00:00+00:00"}
+    )
+
+    # The newer record comes first in the log: order must not decide, the timestamp does.
+    (row,) = summarize_runs([newer, older])
+
+    assert row.n_seeds == 1
+    assert row.metrics["auroc"] == pytest.approx((0.9, 0.0))
+
+
+def test_summarize_runs_n_seeds_counts_distinct_seeds() -> None:
+    first = make_record(seed=0, auroc=0.6).model_copy(
+        update={"run_id": "a", "timestamp": "2026-01-01T00:00:00+00:00"}
+    )
+    rerun = make_record(seed=0, auroc=0.8).model_copy(
+        update={"run_id": "b", "timestamp": "2026-02-01T00:00:00+00:00"}
+    )
+    other_seed = make_record(seed=1, auroc=1.0)
+
+    (row,) = summarize_runs([first, rerun, other_seed])
+
+    assert row.n_seeds == 2
+    assert row.metrics["auroc"][0] == pytest.approx(0.9)
+
+
+def test_clean_tree_only_drops_dirty_records() -> None:
+    clean = make_record(seed=0)
+    dirty = make_record(seed=1).model_copy(update={"git_dirty": True})
+
+    assert results.clean_tree_only([clean, dirty, clean]) == [clean, clean]
+
+
+def test_clean_tree_only_of_no_records_is_empty() -> None:
+    assert results.clean_tree_only([]) == []
+
+
+def test_render_markdown_shows_the_config_hash(records: list[RunRecord]) -> None:
+    table = render_markdown(summarize_runs(records))
+    assert "0123456789ab" in table
 
 
 def test_summarize_runs_of_no_records_is_empty() -> None:

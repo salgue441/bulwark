@@ -224,7 +224,15 @@ def test_detector_config_defaults() -> None:
     assert detector.backbone is None
     assert detector.checkpoint is None
     assert detector.pretrained is True
+    assert detector.backbone_checkpoint is None
     assert detector.input_size is None
+
+
+def test_detector_config_coerces_backbone_checkpoint_to_path() -> None:
+    detector = DetectorConfig.model_validate(
+        {"name": "probe", "backbone": "vit", "backbone_checkpoint": "weights/robust.pt"}
+    )
+    assert detector.backbone_checkpoint == Path("weights/robust.pt")
 
 
 def test_augment_config_defaults() -> None:
@@ -342,6 +350,24 @@ def test_attack_config_rejects_unknown_kind() -> None:
 def test_attack_config_parses_surrogates() -> None:
     attack = AttackConfig.model_validate({"surrogates": [{"name": "tiny", "pretrained": False}]})
     assert attack.surrogates == [DetectorConfig(name="tiny", pretrained=False)]
+
+
+def test_adaptive_attack_with_surrogates_is_rejected() -> None:
+    # An adaptive attacker differentiates through the defended target, not through surrogates.
+    with pytest.raises(ValidationError):
+        AttackConfig(adaptive=True, surrogates=[DetectorConfig(name="tiny")])
+
+
+def test_adaptive_attack_without_surrogates_is_valid() -> None:
+    attack = AttackConfig(kind="pgd", adaptive=True)
+    assert attack.adaptive is True
+    assert attack.surrogates == []
+
+
+def test_surrogates_without_adaptive_are_valid() -> None:
+    attack = AttackConfig(kind="pgd", surrogates=[DetectorConfig(name="tiny")])
+    assert attack.adaptive is False
+    assert attack.surrogates == [DetectorConfig(name="tiny")]
 
 
 def test_eval_config_defaults() -> None:

@@ -17,7 +17,7 @@ from bulwark.config import (
 from bulwark.data.manifest import assign_splits, manifest_hash, read_manifest
 from bulwark.data.synthetic import make_synthetic_dataset
 from bulwark.models.registry import build_detector, load_checkpoint
-from bulwark.results import read_records
+from bulwark.results import RunRecord, append_record, read_records
 
 type WriteConfig = Callable[[ExperimentConfig, Path], Path]
 
@@ -247,6 +247,49 @@ def test_report_writes_to_out_file(runner: CliRunner, evaluated_log: Path, tmp_p
     assert "±" in text
     assert "|" in text
     assert "clean" in text
+
+
+def _logged_record(experiment: str, *, dirty: bool) -> RunRecord:
+    return RunRecord(
+        run_id=f"{experiment}-0",
+        timestamp="2026-01-01T00:00:00+00:00",
+        experiment=experiment,
+        config_hash="0123456789ab",
+        git_sha="abc123",
+        git_dirty=dirty,
+        seed=0,
+        dataset="synthetic",
+        detector="tiny",
+        defense="none",
+        attack="none",
+        processing="clean",
+        metrics={"auroc": 0.75, "tpr_at_fpr": 0.25},
+        versions={},
+    )
+
+
+@pytest.fixture
+def mixed_log(tmp_path: Path) -> Path:
+    log = tmp_path / "mixed.jsonl"
+    append_record(log, _logged_record("clean-tree-run", dirty=False))
+    append_record(log, _logged_record("dirty-tree-run", dirty=True))
+    return log
+
+
+def test_report_clean_only_excludes_dirty_tree_rows(runner: CliRunner, mixed_log: Path) -> None:
+    output = _ok(runner, "report", str(mixed_log), "--clean-only")
+
+    assert "clean-tree-run" in output
+    assert "dirty-tree-run" not in output
+
+
+def test_report_without_clean_only_keeps_dirty_tree_rows(
+    runner: CliRunner, mixed_log: Path
+) -> None:
+    output = _ok(runner, "report", str(mixed_log))
+
+    assert "clean-tree-run" in output
+    assert "dirty-tree-run" in output
 
 
 def test_train_resolves_seed_placeholder_in_out(

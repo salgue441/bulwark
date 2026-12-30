@@ -85,17 +85,18 @@ def test_register_detector_makes_name_buildable(make_tiny_detector):
     assert seen == ["test-registered-detector"]
 
 
-def test_build_univfd_uses_clip_vit_l14(fake_open_clip):
+def test_build_univfd_uses_clip_vit_l14_with_quickgelu(fake_open_clip):
+    # The OpenAI weights were trained with QuickGELU; plain "ViT-L-14" would silently use GELU.
     detector = build_detector(DetectorConfig(name="univfd"))
 
     args, kwargs = fake_open_clip.calls[-1]
     model_name = kwargs.get("model_name", args[0] if args else None)
-    assert model_name == "ViT-L-14"
+    assert model_name == "ViT-L-14-quickgelu"
     assert isinstance(detector.backbone, ClipBackbone)
 
 
 def test_build_probe_uses_named_timm_backbone(fake_timm, images):
-    detector = build_detector(DetectorConfig(name="probe", backbone="fake_vit", pretrained=False))
+    detector = build_detector(DetectorConfig(name="probe", backbone="fake_vit"))
 
     args, kwargs = fake_timm.calls[-1]
     assert kwargs.get("model_name", args[0] if args else None) == "fake_vit"
@@ -107,6 +108,64 @@ def test_build_commfor_uses_timm_backbone(fake_timm, images):
     detector = build_detector(DetectorConfig(name="commfor", pretrained=False))
 
     assert isinstance(detector.backbone, TimmBackbone)
+    assert detector(images).shape == (4,)
+
+
+def _write_backbone_checkpoint(fake_timm_model, path):
+    reference = fake_timm_model()
+    with torch.no_grad():
+        reference.proj.weight.fill_(0.3)
+        reference.proj.bias.fill_(-0.7)
+    torch.save(reference.state_dict(), path)
+    return reference
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"name": "probe", "backbone": "fake_vit", "pretrained": False},
+        {"name": "probe", "backbone": "fake_vit", "pretrained": True},
+        {"name": "commfor", "pretrained": False},
+    ],
+)
+def test_backbone_checkpoint_is_loaded_into_timm_backbone(
+    fake_timm, fake_timm_model, images, tmp_path, config
+):
+    path = tmp_path / "robust_backbone.pt"
+    reference = _write_backbone_checkpoint(fake_timm_model, path)
+
+    detector = build_detector(DetectorConfig(**config, backbone_checkpoint=path))
+
+    assert isinstance(detector.backbone, TimmBackbone)
+    with torch.no_grad():
+        torch.testing.assert_close(detector.backbone.model(images), reference(images))
+
+
+def test_probe_without_backbone_checkpoint_keeps_timm_weights(fake_timm, fake_timm_model, images):
+    detector = build_detector(DetectorConfig(name="probe", backbone="fake_vit"))
+
+    with torch.no_grad():
+        torch.testing.assert_close(detector.backbone.model(images), fake_timm_model()(images))
+
+
+def test_probe_with_random_backbone_and_no_backbone_checkpoint_raises_value_error(fake_timm):
+    # A probe over randomly initialised features would train without error and mean nothing.
+    with pytest.raises(ValueError):
+        build_detector(DetectorConfig(name="probe", backbone="fake_vit", pretrained=False))
+
+
+def test_probe_with_random_backbone_and_backbone_checkpoint_is_accepted(
+    fake_timm, fake_timm_model, images, tmp_path
+):
+    path = tmp_path / "robust_backbone.pt"
+    _write_backbone_checkpoint(fake_timm_model, path)
+
+    detector = build_detector(
+        DetectorConfig(
+            name="probe", backbone="fake_vit", pretrained=False, backbone_checkpoint=path
+        )
+    )
+
     assert detector(images).shape == (4,)
 
 
