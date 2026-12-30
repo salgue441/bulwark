@@ -11,7 +11,7 @@ dist/
 build/
 
 # Datasets, weights and run outputs stay local; their sources are documented in the README.
-data/
-weights/
-runs/
-results/*.jsonl
+/data/
+/weights/
+/runs/
+/results/*.jsonl
