@@ -209,7 +209,7 @@ Conventions everywhere:
 | `TinyBackbone(feature_dim=16, input_size=32)` | Small CNN for tests and smoke runs; mean and std 0.5. |
 | `ClipBackbone(visual, feature_dim, input_size=224)` / `ClipBackbone.from_open_clip(model_name, pretrained)` | CLIP image encoder with CLIP mean and std. The factory imports `open_clip` lazily and raises `ImportError` naming the `models` extra. |
 | `TimmBackbone(model, feature_dim, input_size, mean, std)` / `TimmBackbone.from_timm(model_name, pretrained, checkpoint=None)` | Feature extractor (`num_classes=0`); mean, std and input size come from `pretrained_cfg`. An optional state dict is loaded into the backbone. |
-| `register_detector(name)` / `build_detector(config) -> Detector` | Registry: `tiny`, `univfd` (CLIP ViT-L/14, OpenAI weights, linear head), `probe` (linear head over the `timm` backbone named in `config.backbone`), `commfor` (Community Forensics; a `timm` ViT whose full state dict comes from `checkpoint`). Unknown names raise `KeyError` listing the known ones. `config.input_size` overrides the backbone's. If `config.checkpoint` is set it is loaded with `load_checkpoint`. |
+| `register_detector(name)` / `build_detector(config) -> Detector` | Registry: `tiny`, `univfd` (CLIP ViT-L/14, OpenAI weights, linear head), `probe` (linear head over the `timm` backbone named in `config.backbone`), `commfor` (Community Forensics; a `timm` ViT, `vit_small_patch16_384` unless `config.backbone` says otherwise, whose full state dict comes from `checkpoint`). `probe` without a backbone raises `ValueError`. Unknown names raise `KeyError` listing the known ones. `config.input_size` overrides the backbone's. If `config.checkpoint` is set it is loaded with `load_checkpoint`. |
 | `load_checkpoint(detector, path)` | Accepts a head-only state dict (`weight`/`bias`, as UnivFD ships `fc_weights.pth`, or `head.weight`/`head.bias`, or `fc.*`) or a full detector state dict (`backbone.*` and `head.*`). Raises `ValueError` when neither matches. |
 | `save_head(detector, path)` | Writes `{"head.weight", "head.bias"}`. |
 
@@ -223,7 +223,7 @@ Conventions everywhere:
 | `NoAttack` | Returns the images unchanged. |
 | `PGD(models, *, epsilon, step_size, steps, momentum=0.0, random_start=True, input_transform=None, generator=None)` | Maximises the mean `evasion_loss` over `models` (an ensemble). Gradients are taken with respect to the input only; model parameters receive no gradient. With `momentum > 0` the update follows MI-FGSM (L1-normalised gradient accumulation). `input_transform` is applied before every forward pass (DI). The output always satisfies the ε-ball and `[0, 1]`. Models are put in eval mode. |
 | `DiverseInput(probability, resize_ratio, generator=None)` | With probability `p`, resizes the batch to a random side in `[s, ⌊s·ratio⌋)` and zero-pads at a random offset to `⌊s·ratio⌋`; otherwise returns the input. Differentiable. One draw per batch. |
-| `build_attack(config, models, generator=None) -> Attack` | `none` → `NoAttack`; `pgd` → `PGD`; `di` → `PGD` with a `DiverseInput` transform. |
+| `register_attack(kind)` / `build_attack(config, models, generator=None) -> Attack` | Registry keyed by `config.kind`: `none` → `NoAttack`; `pgd` → `PGD`; `di` → `PGD` with a `DiverseInput` transform. With `momentum = 0` the MI-FGSM update reduces exactly to PGD, so both share one code path. |
 
 ### `bulwark.defenses`
 
@@ -349,9 +349,10 @@ default test run offline, fast and deterministic.
   `@register_op("name")` factory in `processing.py`.
 - **A detector:** write a backbone (or reuse `TimmBackbone`) and a `@register_detector("name")`
   builder in `models/registry.py`. If the released weights use other key names, convert them in
-  the builder.
-- **An attack:** implement the `Attack` protocol and add its kind to `AttackConfig` and
-  `build_attack`.
+  the builder. Community Forensics is the first case: its released weights must be mapped onto
+  `backbone.model.*` and `head.*` before `load_checkpoint` accepts them (phase 3).
+- **An attack:** implement the `Attack` protocol, add its kind to `AttackConfig` and register a
+  builder with `@register_attack("kind")`.
 - **A defense:** if it acts at inference, wrap the detector in `apply_defense`; if it acts in
   training, extend `train.py` and keep the evaluation path untouched.
 

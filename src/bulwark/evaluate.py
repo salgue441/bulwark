@@ -1,0 +1,253 @@
+"""The evaluation protocol: split, attack, process, score, record.
+
+Only the test split is ever read here; thresholds, augmentation and checkpoints are chosen on
+the validation split elsewhere.
+"""
+
+import uuid
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+
+import numpy as np
+import numpy.typing as npt
+import torch
+from torch import nn
+
+from bulwark.attacks import Attack, build_attack
+from bulwark.config import DataConfig, DetectorConfig, ExperimentConfig, config_hash
+from bulwark.data.manifest import ManifestRow, assign_splits, read_manifest
+from bulwark.defenses import apply_defense
+from bulwark.metrics import MetricSummary, summarize
+from bulwark.models.base import Detector
+from bulwark.models.registry import build_detector
+from bulwark.processing import Chain, process_batch
+from bulwark.results import STAMPED_PACKAGES, RunRecord, git_state, package_versions
+from bulwark.seeding import derive_seed, seed_everything
+from bulwark.train import Batch, make_loader
+
+type DetectorBuilder = Callable[[DetectorConfig], Detector]
+"""Builds a detector from its config; injected so tests use the tiny detector."""
+
+EVALUATED_SPLIT = "test"
+"""The only split the protocol evaluates on."""
+
+
+def load_split(data_config: DataConfig, split: str) -> tuple[list[ManifestRow], Path]:
+    """Read one split of the manifest.
+
+    Args:
+        data_config: Where the manifest is and how it is split.
+        split: ``train``, ``val`` or ``test``.
+
+    Returns:
+        ``(rows, root)``: the split's rows sorted by path and truncated to
+        ``data_config.max_images``, and the manifest's directory the row paths are relative to.
+
+    Raises:
+        KeyError: If ``split`` is not one of the three split names.
+        OSError: If the manifest cannot be read.
+        ValueError: If the manifest is malformed.
+    """
+    rows = read_manifest(data_config.manifest)
+    selected = assign_splits(rows, data_config.splits, data_config.split_seed)[split]
+    if data_config.max_images is not None:
+        selected = selected[: data_config.max_images]
+    return selected, data_config.manifest.parent
+
+
+@dataclass(frozen=True, slots=True)
+class _Stamp:
+    """Record fields shared by every run of one experiment."""
+
+    experiment: str
+    config_hash: str
+    git_sha: str
+    git_dirty: bool
+    dataset: str
+    detector: str
+    defense: str
+    attack: str
+    versions: dict[str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class _SeedModels:
+    """The models one seed evaluates with."""
+
+    defended: nn.Module
+    attack: Attack
+
+
+type _ChainScores = dict[str, tuple[list[npt.NDArray[np.float64]], list[npt.NDArray[np.int_]]]]
+
+
+def run_experiment(
+    config: ExperimentConfig, *, build: DetectorBuilder = build_detector
+) -> list[RunRecord]:
+    """Run the protocol for every seed and processing chain.
+
+    Args:
+        config: The experiment.
+        build: Detector factory used for the target and every surrogate.
+
+    Returns:
+        One stamped record per ``(seed, chain)``, seeds in config order, chains in config
+        order. Nothing is written; appending to the log is the caller's job.
+
+    Raises:
+        ValueError: If the test split lacks one of the two classes.
+    """
+    rows, root = load_split(config.data, EVALUATED_SPLIT)
+    stamp = _make_stamp(config, rows)
+    records: list[RunRecord] = []
+    for seed in config.seeds:
+        scores = _score_seed(config, rows, root, seed, build)
+        for chain_name, (chain_scores, chain_labels) in scores.items():
+            bootstrap_seed = derive_seed(seed, "bootstrap", chain_name)
+            summary = _summarize(config, chain_scores, chain_labels, bootstrap_seed)
+            records.append(_record(stamp, seed, chain_name, summary))
+    return records
+
+
+def _score_seed(
+    config: ExperimentConfig,
+    rows: Sequence[ManifestRow],
+    root: Path,
+    seed: int,
+    build: DetectorBuilder,
+) -> _ChainScores:
+    seed_everything(seed)
+    models = _build_models(config, seed, build)
+    device = torch.device(config.device)
+    loader = make_loader(
+        rows, root, config.data.canvas, batch_size=config.evaluation.batch_size, shuffle=False
+    )
+    scores: _ChainScores = {name: ([], []) for name in config.processing}
+    for batch in loader:
+        adversarial = _attack_generated(models.attack, batch, device)
+        for name, (chain_scores, chain_labels) in scores.items():
+            processed = _process(config, name, adversarial, batch[2], seed)
+            chain_scores.append(_score(models.defended, processed.to(device)))
+            chain_labels.append(batch[1].cpu().numpy().astype(np.int_))
+    return scores
+
+
+def _build_models(config: ExperimentConfig, seed: int, build: DetectorBuilder) -> _SeedModels:
+    device = torch.device(config.device)
+    detector = _prepare(build(config.detector), device)
+    defended = _prepare(apply_defense(detector, config.defense, seed), device)
+    attacked = _attacked_models(config, detector, defended, build)
+    # The attack draws on the CPU, like DiverseInput's own draws.
+    generator = torch.Generator().manual_seed(derive_seed(seed, "attack"))
+    attack = build_attack(config.attack, [_prepare(m, device) for m in attacked], generator)
+    return _SeedModels(defended=defended, attack=attack)
+
+
+def _attacked_models(
+    config: ExperimentConfig, detector: nn.Module, defended: nn.Module, build: DetectorBuilder
+) -> list[nn.Module]:
+    if config.attack.surrogates:
+        return [build(surrogate) for surrogate in config.attack.surrogates]
+    # Without surrogates the attacker is white-box on the target; only an adaptive attacker
+    # also differentiates through the defense.
+    return [defended if config.attack.adaptive else detector]
+
+
+def _prepare[M: nn.Module](model: M, device: torch.device) -> M:
+    model.to(device)
+    model.eval()
+    return model
+
+
+def _attack_generated(attack: Attack, batch: Batch, device: torch.device) -> torch.Tensor:
+    images = batch[0].to(device)
+    labels = batch[1].to(device)
+    generated = labels == 1
+    if not bool(generated.any()):
+        return images
+    attacked = images.clone()
+    attacked[generated] = attack(images[generated], labels[generated]).detach()
+    return attacked
+
+
+def _process(
+    config: ExperimentConfig,
+    chain_name: str,
+    images: torch.Tensor,
+    indices: torch.Tensor,
+    seed: int,
+) -> torch.Tensor:
+    chain = Chain.from_specs(config.processing[chain_name])
+    seeds = [derive_seed(seed, chain_name, int(index)) for index in indices]
+    return process_batch(images, chain, seeds)
+
+
+def _score(model: nn.Module, images: torch.Tensor) -> npt.NDArray[np.float64]:
+    with torch.no_grad():
+        logits: torch.Tensor = model(images)
+    return logits.detach().cpu().numpy().astype(np.float64)
+
+
+def _summarize(
+    config: ExperimentConfig,
+    scores: Sequence[npt.NDArray[np.float64]],
+    labels: Sequence[npt.NDArray[np.int_]],
+    bootstrap_seed: int,
+) -> MetricSummary:
+    return summarize(
+        np.concatenate(scores),
+        np.concatenate(labels),
+        target_fpr=config.evaluation.target_fpr,
+        bootstrap=config.evaluation.bootstrap,
+        seed=bootstrap_seed,
+    )
+
+
+def _make_stamp(config: ExperimentConfig, rows: Sequence[ManifestRow]) -> _Stamp:
+    sha, dirty = git_state()
+    return _Stamp(
+        experiment=config.name,
+        config_hash=config_hash(config),
+        git_sha=sha,
+        git_dirty=dirty,
+        dataset=_dataset_name(config, rows),
+        detector=_detector_name(config.detector),
+        defense=config.defense.kind,
+        attack=_attack_name(config),
+        versions=package_versions(STAMPED_PACKAGES),
+    )
+
+
+def _dataset_name(config: ExperimentConfig, rows: Sequence[ManifestRow]) -> str:
+    sources = sorted({row.source for row in rows if row.source})
+    return "+".join(sources) if sources else config.data.manifest.stem
+
+
+def _detector_name(detector: DetectorConfig) -> str:
+    return detector.name if detector.backbone is None else f"{detector.name}/{detector.backbone}"
+
+
+def _attack_name(config: ExperimentConfig) -> str:
+    attack = config.attack
+    return f"{attack.kind}-adaptive" if attack.adaptive and attack.kind != "none" else attack.kind
+
+
+def _record(stamp: _Stamp, seed: int, chain_name: str, summary: MetricSummary) -> RunRecord:
+    return RunRecord(
+        run_id=uuid.uuid4().hex,
+        timestamp=datetime.now(UTC).isoformat(),
+        experiment=stamp.experiment,
+        config_hash=stamp.config_hash,
+        git_sha=stamp.git_sha,
+        git_dirty=stamp.git_dirty,
+        seed=seed,
+        dataset=stamp.dataset,
+        detector=stamp.detector,
+        defense=stamp.defense,
+        attack=stamp.attack,
+        processing=chain_name,
+        metrics=summary.as_dict(),
+        versions=dict(stamp.versions),
+    )
