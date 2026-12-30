@@ -209,8 +209,8 @@ Conventions everywhere:
 | `TinyBackbone(feature_dim=16, input_size=32)` | Small CNN for tests and smoke runs; mean and std 0.5. The `tiny` detector initialises it from a fixed seed, independent of global random state, so it behaves like pretrained weights. |
 | `ClipBackbone(visual, feature_dim, input_size=224)` / `ClipBackbone.from_open_clip(model_name, pretrained)` | CLIP image encoder with CLIP mean and std. The factory imports `open_clip` lazily and raises `ImportError` naming the `models` extra. |
 | `TimmBackbone(model, feature_dim, input_size, mean, std)` / `TimmBackbone.from_timm(model_name, pretrained, checkpoint=None)` | Feature extractor (`num_classes=0`); mean, std and input size come from `pretrained_cfg`. An optional state dict is loaded into the backbone. |
-| `register_detector(name)` / `build_detector(config) -> Detector` | Registry: `tiny`, `univfd` (CLIP ViT-L/14 with QuickGELU, as the OpenAI weights were trained, `open_clip` name `ViT-L-14-quickgelu`; linear head), `probe` (linear head over the `timm` backbone named in `config.backbone`), `commfor` (Community Forensics; a `timm` ViT, `vit_small_patch16_384` unless `config.backbone` says otherwise, whose full state dict comes from `checkpoint`). `probe` and `commfor` pass `backbone_checkpoint` to `from_timm`. `probe` without a backbone raises `ValueError`, and so does `probe` with `pretrained: false` and no `backbone_checkpoint`, which would silently be a probe over random features. Unknown names raise `KeyError` listing the known ones. `config.input_size` overrides the backbone's. If `config.checkpoint` is set it is loaded with `load_checkpoint`. |
-| `load_checkpoint(detector, path)` | Accepts a head-only state dict (`weight`/`bias`, as UnivFD ships `fc_weights.pth`, or `head.weight`/`head.bias`, or `fc.*`) or a full detector state dict (`backbone.*` and `head.*`). Raises `ValueError` when neither matches. |
+| `register_detector(name)` / `build_detector(config) -> Detector` | Registry: `tiny`, `univfd` (CLIP ViT-L/14 with QuickGELU, as the OpenAI weights were trained, `open_clip` name `ViT-L-14-quickgelu`; linear head), `probe` (linear head over the `timm` backbone named in `config.backbone`), `commfor` (Community Forensics; a `timm` ViT, `vit_small_patch16_384` unless `config.backbone` says otherwise, whose full state dict comes from `checkpoint`, normalised with ImageNet statistics as its training code does, not with the 0.5 that timm reports for the same ViT). `probe` and `commfor` pass `backbone_checkpoint` to `from_timm`. `probe` without a backbone raises `ValueError`, and so does `probe` with `pretrained: false` and no `backbone_checkpoint`, which would silently be a probe over random features. Unknown names raise `KeyError` listing the known ones. `config.input_size` overrides the backbone's. If `config.checkpoint` is set it is loaded with `load_checkpoint`. |
+| `load_checkpoint(detector, path)` | Accepts a head-only state dict (`weight`/`bias`, as UnivFD ships `fc_weights.pth`, or `head.weight`/`head.bias`, or `fc.*`), a full detector state dict (`backbone.*` and `head.*`), or the Community Forensics release (`vit.*`, classifier at `vit.head.*`). `.safetensors` files are read with safetensors. Raises `ValueError` when no layout matches. |
 | `save_head(detector, path)` | Writes `{"head.weight", "head.bias"}`. |
 
 ### `bulwark.attacks`
@@ -357,8 +357,10 @@ default test run offline, fast and deterministic.
   `@register_op("name")` factory in `processing.py`.
 - **A detector:** write a backbone (or reuse `TimmBackbone`) and a `@register_detector("name")`
   builder in `models/registry.py`. If the released weights use other key names, convert them in
-  the builder. Community Forensics is the first case: its released weights must be mapped onto
-  `backbone.model.*` and `head.*` before `load_checkpoint` accepts them (phase 3).
+  the builder or teach `load_checkpoint` the layout, as was done for the Community Forensics
+  release. Check the release's own preprocessing too: Community Forensics normalises with
+  ImageNet statistics although timm's config for its ViT says otherwise. Each released detector
+  gets a fidelity script in `scripts/` that compares its logits with the authors' code.
 - **An attack:** implement the `Attack` protocol, add its kind to `AttackConfig` and register a
   builder with `@register_attack("kind")`.
 - **A defense:** if it acts at inference, wrap the detector in `apply_defense`; if it acts in
@@ -374,3 +376,6 @@ default test run offline, fast and deterministic.
   are exercised only by the configs, on purpose, outside the test suite.
 - The gate is `uv run pytest` (95% line and branch coverage), `uv run mypy` (strict),
   `uv run ruff check .` and `uv run ruff format --check .`.
+- Released weights are checked against their authors' code on the GPU by the scripts in
+  `scripts/`, with results in `docs/checks/`: the UnivFD backbone matches OpenAI's CLIP exactly and
+  the Community Forensics detector reproduces the release's logits exactly.

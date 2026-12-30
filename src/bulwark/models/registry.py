@@ -8,10 +8,11 @@ from collections.abc import Callable
 from pathlib import Path
 
 import torch
+from safetensors.torch import load_file as load_safetensors
 
 from bulwark.config import DetectorConfig
 from bulwark.models.backbones import ClipBackbone, TimmBackbone, TinyBackbone
-from bulwark.models.base import Detector
+from bulwark.models.base import RGB, Detector
 
 type DetectorBuilder = Callable[[DetectorConfig], Detector]
 """Builds a detector from its config, before input-size overrides and checkpoints."""
@@ -21,6 +22,12 @@ UNIVFD_MODEL = "ViT-L-14-quickgelu"
 
 UNIVFD_WEIGHTS = "openai"
 """``open_clip`` weights tag of UnivFD."""
+
+IMAGENET_MEAN: RGB = (0.485, 0.456, 0.406)
+"""ImageNet normalisation mean, used by the Community Forensics training code."""
+
+IMAGENET_STD: RGB = (0.229, 0.224, 0.225)
+"""ImageNet normalisation standard deviation, used by the Community Forensics training code."""
 
 COMMFOR_BACKBONE = "vit_small_patch16_384"
 """``timm`` model of Community Forensics, used when the config names no backbone."""
@@ -85,17 +92,19 @@ def load_checkpoint(detector: Detector, path: Path) -> None:
     """Load weights into a detector.
 
     Accepts a head-only state dict (``weight``/``bias``, ``head.weight``/``head.bias`` or
-    ``fc.weight``/``fc.bias``) or a full detector state dict (``backbone.*`` and ``head.*``).
+    ``fc.weight``/``fc.bias``), a full detector state dict (``backbone.*`` and ``head.*``), or the
+    Community Forensics release layout (``vit.*`` with the classifier at ``vit.head.*``). Files
+    ending in ``.safetensors`` are read with safetensors, anything else with ``torch.load``.
 
     Args:
         detector: The detector to load into, in place.
-        path: A ``torch.save``-d state dict.
+        path: A state dict saved with ``torch.save`` or safetensors.
 
     Raises:
         ValueError: If the keys match neither layout.
         RuntimeError: If the keys match but the tensor shapes do not.
     """
-    state: dict[str, torch.Tensor] = torch.load(path, map_location="cpu", weights_only=True)
+    state = _from_commfor_release(_read_state_dict(path))
     for prefix in _HEAD_PREFIXES:
         head_state = {
             key.removeprefix(prefix): value
@@ -112,6 +121,31 @@ def load_checkpoint(detector: Detector, path: Path) -> None:
         f"checkpoint {path} is neither a head-only nor a full detector state dict; "
         f"keys: {sorted(state)[:8]}"
     )
+
+
+_COMMFOR_PREFIX = "vit."
+_COMMFOR_HEAD_PREFIX = "vit.head."
+
+
+def _read_state_dict(path: Path) -> dict[str, torch.Tensor]:
+    if path.suffix == ".safetensors":
+        return load_safetensors(str(path))
+    state: dict[str, torch.Tensor] = torch.load(path, map_location="cpu", weights_only=True)
+    return state
+
+
+def _from_commfor_release(state: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+    # The release wraps a timm ViT as ``vit`` and keeps its classifier inside it; bulwark's
+    # detector holds the same ViT at ``backbone.model`` and the classifier at ``head``.
+    if not state or not all(key.startswith(_COMMFOR_PREFIX) for key in state):
+        return state
+    return {_commfor_key(key): value for key, value in state.items()}
+
+
+def _commfor_key(key: str) -> str:
+    if key.startswith(_COMMFOR_HEAD_PREFIX):
+        return "head." + key.removeprefix(_COMMFOR_HEAD_PREFIX)
+    return "backbone.model." + key.removeprefix(_COMMFOR_PREFIX)
 
 
 def save_head(detector: Detector, path: Path) -> None:
@@ -161,7 +195,11 @@ def _build_probe(config: DetectorConfig) -> Detector:
 
 @register_detector("commfor")
 def _build_commfor(config: DetectorConfig) -> Detector:
-    return Detector(_timm_backbone(config.backbone or COMMFOR_BACKBONE, config))
+    backbone = _timm_backbone(config.backbone or COMMFOR_BACKBONE, config)
+    # The release was trained with ImageNet statistics, not the 0.5 that timm's config for the
+    # same ViT reports; the weights' training code decides.
+    backbone.mean, backbone.std = IMAGENET_MEAN, IMAGENET_STD
+    return Detector(backbone)
 
 
 def _timm_backbone(model_name: str, config: DetectorConfig) -> TimmBackbone:

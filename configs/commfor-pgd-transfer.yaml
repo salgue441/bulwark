@@ -1,7 +1,8 @@
 # Phase 3 (H1): the transferred attack against Community Forensics.
-# NOT RUNNABLE YET: the released weights must first be converted to backbone.model.* / head.*
-# keys (phase 3), and backbone and input size confirmed against the release. The surrogates
-# resize the 384 canvas to their own 224 input internally, so the same checkpoints serve.
+# Weights: model.safetensors from huggingface.co/OwensLab/commfor-model-384 (MIT), loaded as
+# released; scripts/check_commfor_fidelity.py confirms identical logits to the release's model.
+# The canvas is the detector's 384 input. The surrogates resize it to their own 224 input
+# internally, so the same surrogate checkpoints serve.
 name: commfor-pgd-transfer
 seeds: [0, 1, 2]
 device: cuda
@@ -12,7 +13,7 @@ detector:
   name: commfor
   backbone: vit_small_patch16_384
   pretrained: false
-  checkpoint: weights/commfor/model.pt
+  checkpoint: weights/commfor/model.safetensors
 attack:
   kind: pgd
   epsilon: 8/255

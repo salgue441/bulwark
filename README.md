@@ -28,8 +28,8 @@ defense buys under attack and what it costs on clean images.
 
 That detectors break under resizing, JPEG and adversarial noise is already published. What is
 not settled is **which low-cost defenses hold up**, on **recent detectors and generators**, and at
-**what price in clean accuracy**. Mavali et al. (DIMVA 2026) list exactly this comparison under a
-common threat model as future work. bulwark is built to run it.
+**what price in clean accuracy**. [Mavali et al. (DIMVA 2026)](https://arxiv.org/abs/2410.01574)
+list exactly this comparison under a common threat model as future work. bulwark is built to run it.
 
 | | Hypothesis |
 |---|---|
@@ -61,7 +61,7 @@ seed and library versions that produced it.
 
 | Axis | Values |
 |---|---|
-| Detectors | [UnivFD](https://github.com/WisconsinAIVision/UniversalFakeDetect) (reproduction), Community Forensics |
+| Detectors | [UnivFD](https://github.com/WisconsinAIVision/UniversalFakeDetect) (reproduction), [Community Forensics](https://github.com/JeongsooP/Community-Forensics) |
 | Data | Synthbuster, Chameleon, and one 2025–2026 generator set (e.g. OpenFake) |
 | Processing | **clean**; **light**: 75% downsample + JPEG 50; **heavy**: 50% downsample, blur, noise, JPEG 20 |
 | Attacks | PGD and diverse-input MI-FGSM on surrogate models, L∞ ε = 8/255; adaptive BPDA against preprocessing |
@@ -160,8 +160,6 @@ uv sync --extra cu128 --extra models      # open_clip + timm for the real detect
    uv run bulwark report results/log.jsonl --clean-only --out results/main-table.md
    ```
 
-   `configs/commfor-pgd-transfer.yaml` needs the Community Forensics weight conversion planned
-   for phase 3 before it runs.
 
 | Command | What it does |
 |---|---|
@@ -177,14 +175,19 @@ uv sync --extra cu128 --extra models      # open_clip + timm for the real detect
 
 Nothing here is redistributed. Check each licence before use; the code only reads local copies.
 
-| Resource | Used for | Where |
-|---|---|---|
-| Synthbuster | Real (RAISE) vs. diffusion images | Bammey, IEEE OJSP 2023 |
-| Chameleon | Hard, human-misjudged generated images | Yan et al., ICLR 2025 |
-| OpenFake (or similar) | 2025–2026 generators | Its dataset card |
-| RAID | Ready-made transferable adversarial images | Its release page |
-| UnivFD `fc_weights.pth` | Linear head over CLIP ViT-L/14 | UnivFD repository |
-| Community Forensics checkpoint | Recent detector for H1 | Project page |
+| Resource | Used for | Where | Licence |
+|---|---|---|---|
+| Synthbuster | 9 diffusion generators × 1000 images | [Zenodo 10066460](https://zenodo.org/records/10066460) (12.4 GB) | CC BY-NC-SA 4.0 |
+| RAISE-1k | The real photos Synthbuster is paired with | [RAISE download page](https://loki.disi.unitn.it/RAISE/download.html) | Non-commercial research |
+| Chameleon | Hard, human-misjudged generated images | Yan et al., ICLR 2025 | See its release |
+| OpenFake (or similar) | 2025–2026 generators | Its dataset card | See its card |
+| RAID | Ready-made transferable adversarial images | Its release page | See its release |
+| UnivFD `fc_weights.pth` → `weights/univfd/` | Linear head over CLIP ViT-L/14 | [UnivFD repository](https://github.com/WisconsinAIVision/UniversalFakeDetect/tree/main/pretrained_weights) | MIT |
+| Community Forensics `model.safetensors` → `weights/commfor/` | Recent detector for H1 | [OwensLab/commfor-model-384](https://huggingface.co/OwensLab/commfor-model-384) | MIT |
+
+Both detectors are verified against their authors' code: `scripts/check_clip_fidelity.py` and
+`scripts/check_commfor_fidelity.py` reproduce the released features and logits exactly
+([results](docs/checks/)).
 
 ## Results
 
@@ -243,7 +246,7 @@ systems. The goal is to measure which defenses work so detectors can be made stu
 
 ## References
 
-- Mavali et al. DIMVA 2026 (the closest prior study; full reference added in phase 1).
+- Mavali, Ricker, Pape, Fischer, Schönherr. Adversarial Robustness of AI-Generated Image Detectors in the Real World. DIMVA 2026. [arXiv:2410.01574](https://arxiv.org/abs/2410.01574), [code](https://github.com/dormant-neurons/aigi-break).
 - Ojha, Li, Lee. Towards Universal Fake Image Detectors that Generalize Across Generative Models. CVPR 2023.
 - Park, Owens. Community Forensics: Using Thousands of Generators to Train Fake Image Detectors. CVPR 2025.
 - Bammey. Synthbuster: Towards Detection of Diffusion Model Generated Images. IEEE OJSP 2023.

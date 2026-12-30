@@ -1,5 +1,6 @@
 import pytest
 import torch
+from safetensors.torch import save_file
 
 from bulwark.config import DetectorConfig
 from bulwark.models.backbones import ClipBackbone, TimmBackbone, TinyBackbone
@@ -242,3 +243,60 @@ def test_tiny_backbone_is_fixed_whatever_the_global_seed():
         first.backbone.state_dict().values(), second.backbone.state_dict().values(), strict=True
     ):
         assert torch.equal(a, b)
+
+
+# --- Community Forensics release --------------------------------------------------------------
+
+IMAGENET_MEAN = (0.485, 0.456, 0.406)
+IMAGENET_STD = (0.229, 0.224, 0.225)
+
+
+def test_commfor_normalises_like_its_training_code_not_like_timm(fake_timm):
+    # The release normalises with ImageNet statistics even though timm's config for the same
+    # ViT says 0.5; the detector must follow the weights' training code.
+    detector = build_detector(DetectorConfig(name="commfor", pretrained=False))
+
+    assert detector.backbone.mean == pytest.approx(IMAGENET_MEAN)
+    assert detector.backbone.std == pytest.approx(IMAGENET_STD)
+
+
+def _as_commfor_release(detector):
+    """Rename a detector's state dict to the released layout: ``vit.*`` with ``vit.head.*``."""
+    state = {}
+    for key, value in detector.state_dict().items():
+        if key.startswith("head."):
+            state["vit." + key] = value.clone()
+        else:
+            state["vit." + key.removeprefix("backbone.model.")] = value.clone()
+    return state
+
+
+@pytest.mark.parametrize("suffix", [".pt", ".safetensors"])
+def test_load_checkpoint_accepts_the_commfor_release_layout(fake_timm, images, tmp_path, suffix):
+    source = build_detector(DetectorConfig(name="commfor", pretrained=False))
+    with torch.no_grad():
+        for parameter in source.parameters():
+            parameter.uniform_(-1.0, 1.0)
+    path = tmp_path / f"model{suffix}"
+    state = _as_commfor_release(source)
+    if suffix == ".safetensors":
+        save_file(state, str(path))
+    else:
+        torch.save(state, path)
+
+    target = build_detector(DetectorConfig(name="commfor", pretrained=False, checkpoint=path))
+
+    source.eval()
+    target.eval()
+    assert torch.allclose(target(images), source(images))
+
+
+def test_load_checkpoint_reads_safetensors_head_files(make_tiny_detector, images, tmp_path):
+    source = make_tiny_detector()
+    path = tmp_path / "head.safetensors"
+    save_file({k: v.contiguous() for k, v in source.head.state_dict().items()}, str(path))
+    target = make_tiny_detector()
+
+    load_checkpoint(target, path)
+
+    assert torch.equal(target.head.weight, source.head.weight)
