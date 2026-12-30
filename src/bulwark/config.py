@@ -167,7 +167,8 @@ class DataConfig(BaseModel):
         canvas: Side of the square centre crop every image is loaded as.
         splits: Split fractions.
         split_seed: Seed of the hash-based split assignment.
-        max_images: Optional cap per split, keeping the first rows by path.
+        max_images: Optional cap per split; see :func:`bulwark.evaluate.load_split` for how the
+            class-balanced subset is chosen.
     """
 
     model_config = _STRICT
@@ -187,6 +188,8 @@ class DetectorConfig(BaseModel):
         backbone: Backbone name for detectors that take one.
         checkpoint: Optional weights loaded after building.
         pretrained: Whether to start from pretrained backbone weights.
+        backbone_checkpoint: Optional state dict for the ``timm`` backbone itself, such as an
+            adversarially trained one.
         input_size: Overrides the backbone's input size when set.
     """
 
@@ -196,6 +199,7 @@ class DetectorConfig(BaseModel):
     backbone: str | None = None
     checkpoint: ConfigPath | None = None
     pretrained: bool = True
+    backbone_checkpoint: ConfigPath | None = None
     input_size: int | None = Field(default=None, gt=0)
 
 
@@ -264,7 +268,8 @@ class AttackConfig(BaseModel):
         di_probability: Chance of applying the DI transform per step.
         di_resize_ratio: DI canvas ratio, strictly above 1.
         surrogates: Detectors the attacker differentiates; empty means the target itself.
-        adaptive: Attack through the defense (BPDA) when there are no surrogates.
+        adaptive: Attack through the defense (BPDA); rejected together with surrogates, since an
+            adaptive attacker differentiates through the defended target itself.
     """
 
     model_config = _STRICT
@@ -279,6 +284,15 @@ class AttackConfig(BaseModel):
     di_resize_ratio: float = Field(default=1.1, gt=1.0)
     surrogates: list[DetectorConfig] = []
     adaptive: bool = False
+
+    @model_validator(mode="after")
+    def _check_adaptive_has_no_surrogates(self) -> Self:
+        if self.adaptive and self.surrogates:
+            raise ValueError(
+                "an adaptive attack differentiates through the defended target; "
+                "it cannot also use surrogates"
+            )
+        return self
 
 
 class EvalConfig(BaseModel):

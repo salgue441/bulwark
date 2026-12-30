@@ -74,8 +74,8 @@ seed and library versions that produced it.
   Comparing two defenses means comparing two configs that differ in one block.
 - **Pixel space everywhere.** Normalisation lives inside the detector, so ε-balls, quantisation and
   processing all act on real pixels.
-- **No silent resampling.** Images are centre-cropped at native resolution; resizing happens only
-  where the protocol says the platform resizes.
+- **No silent resampling.** Images are centre-cropped at native resolution to the detector's input
+  size; resizing happens only where the protocol says the platform resizes.
 - **Defenses face an attacker who knows them.** Preprocessing is also evaluated against a
   white-box attacker using straight-through gradients.
 - **Runs without a GPU.** The full pipeline runs on a CPU against a synthetic dataset, so anyone can
@@ -138,13 +138,30 @@ uv sync --extra cu128 --extra models      # open_clip + timm for the real detect
    uv run bulwark evaluate configs/univfd-clean.yaml
    uv run bulwark evaluate configs/univfd-pgd-transfer.yaml
    uv run bulwark evaluate configs/univfd-di-transfer.yaml
+   uv run bulwark evaluate configs/univfd-whitebox.yaml
    ```
 
-3. **Compare defenses** with `configs/defense-*.yaml`, then render the table:
+3. **Compare defenses against their paired baselines.** Every compared config shares the
+   processing chains and the surrogate ensemble, so a difference is the defense's doing:
+
+   | Defense config | Paired baseline | What differs |
+   |---|---|---|
+   | `defense-augment.yaml` | `univfd-retrained.yaml` | Augmentation only; both heads trained by `bulwark train` per seed |
+   | `defense-robust-backbone.yaml` | `probe-resnet50.yaml` | Adversarial pretraining only; same ResNet-50 architecture |
+   | `defense-preprocess-adaptive.yaml` | `univfd-whitebox.yaml` | Preprocessing in front of the detector, white-box attacker in both |
 
    ```bash
-   uv run bulwark report results/log.jsonl --out results/main-table.md
+   for seed in 0 1 2; do
+     uv run bulwark train configs/univfd-retrained.yaml --seed $seed --out "runs/retrained/head-s{seed}.pt"
+     uv run bulwark train configs/defense-augment.yaml  --seed $seed --out "runs/augment/head-s{seed}.pt"
+   done
+   uv run bulwark evaluate configs/univfd-retrained.yaml
+   uv run bulwark evaluate configs/defense-augment.yaml
+   uv run bulwark report results/log.jsonl --clean-only --out results/main-table.md
    ```
+
+   `configs/commfor-pgd-transfer.yaml` needs the Community Forensics weight conversion planned
+   for phase 3 before it runs.
 
 | Command | What it does |
 |---|---|
@@ -154,7 +171,7 @@ uv sync --extra cu128 --extra models      # open_clip + timm for the real detect
 | `bulwark hash CONFIG` | Print the config hash stamped on results |
 | `bulwark train CONFIG --seed K --out FILE` | Train a detector head (augmented when the config says so); `{seed}` in `FILE` is replaced |
 | `bulwark evaluate CONFIG` | Run the protocol and append stamped rows to the log |
-| `bulwark report [LOG]` | Aggregate seeds into a Markdown table |
+| `bulwark report [LOG] [--clean-only]` | Aggregate seeds into a Markdown table; reruns replace earlier rows |
 
 ### Data and weights
 

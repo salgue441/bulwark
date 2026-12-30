@@ -16,8 +16,8 @@ from bulwark.models.base import Detector
 type DetectorBuilder = Callable[[DetectorConfig], Detector]
 """Builds a detector from its config, before input-size overrides and checkpoints."""
 
-UNIVFD_MODEL = "ViT-L-14"
-"""``open_clip`` architecture of UnivFD."""
+UNIVFD_MODEL = "ViT-L-14-quickgelu"
+"""``open_clip`` architecture of UnivFD; QuickGELU, as the OpenAI weights were trained."""
 
 UNIVFD_WEIGHTS = "openai"
 """``open_clip`` weights tag of UnivFD."""
@@ -151,10 +151,20 @@ def _build_univfd(config: DetectorConfig) -> Detector:
 def _build_probe(config: DetectorConfig) -> Detector:
     if config.backbone is None:
         raise ValueError("the probe detector needs a timm model name in detector.backbone")
-    return Detector(TimmBackbone.from_timm(config.backbone, pretrained=config.pretrained))
+    if not config.pretrained and config.backbone_checkpoint is None:
+        raise ValueError(
+            "the probe detector with pretrained: false needs detector.backbone_checkpoint; "
+            "otherwise it would be a linear probe over random features"
+        )
+    return Detector(_timm_backbone(config.backbone, config))
 
 
 @register_detector("commfor")
 def _build_commfor(config: DetectorConfig) -> Detector:
-    model_name = config.backbone or COMMFOR_BACKBONE
-    return Detector(TimmBackbone.from_timm(model_name, pretrained=config.pretrained))
+    return Detector(_timm_backbone(config.backbone or COMMFOR_BACKBONE, config))
+
+
+def _timm_backbone(model_name: str, config: DetectorConfig) -> TimmBackbone:
+    return TimmBackbone.from_timm(
+        model_name, pretrained=config.pretrained, checkpoint=config.backbone_checkpoint
+    )

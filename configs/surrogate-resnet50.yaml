@@ -5,7 +5,7 @@ seeds: [0]
 device: cuda
 data:
   manifest: data/synthbuster/manifest.csv
-  canvas: 256
+  canvas: 224
 detector:
   name: probe
   backbone: resnet50.a1_in1k

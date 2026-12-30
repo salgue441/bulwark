@@ -3,6 +3,7 @@
 import subprocess
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
@@ -25,6 +26,7 @@ DEFAULT_REPORT_METRICS: tuple[str, ...] = ("auroc", "tpr_at_fpr")
 
 GROUPING_FIELDS: tuple[str, ...] = (
     "experiment",
+    "config_hash",
     "dataset",
     "detector",
     "defense",
@@ -155,16 +157,18 @@ class SummaryRow:
 
     Attributes:
         experiment: Experiment name.
+        config_hash: Hash of the experiment config the records ran under.
         dataset: Dataset identifier.
         detector: Detector identifier.
         defense: Defense identifier.
         attack: Attack identifier.
         processing: Processing chain name.
-        n_seeds: Number of records aggregated.
-        metrics: Metric name to ``(mean, std)`` over those records.
+        n_seeds: Number of distinct seeds aggregated.
+        metrics: Metric name to ``(mean, std)`` over those seeds.
     """
 
     experiment: str
+    config_hash: str
     dataset: str
     detector: str
     defense: str
@@ -177,18 +181,46 @@ class SummaryRow:
 def summarize_runs(records: Iterable[RunRecord]) -> list[SummaryRow]:
     """Aggregate records over seeds, one row per cell.
 
+    A cell is one combination of :data:`GROUPING_FIELDS`. Within a cell each seed counts once:
+    the record with the latest timestamp wins, so a rerun replaces its earlier result instead of
+    being pooled with it.
+
     Args:
         records: Records to aggregate.
 
     Returns:
         Rows in order of each cell's first record. Each metric present in a cell's records
-        becomes ``(mean, sample std)`` over the records that report it.
+        becomes ``(mean, sample std)`` over the seeds that report it.
+
+    Raises:
+        ValueError: If a record's timestamp is not ISO 8601.
     """
-    groups: dict[tuple[str, ...], list[RunRecord]] = {}
+    groups: dict[tuple[str, ...], dict[int, RunRecord]] = {}
     for record in records:
         key = tuple(getattr(record, field) for field in GROUPING_FIELDS)
-        groups.setdefault(key, []).append(record)
-    return [_summarize_group(key, group) for key, group in groups.items()]
+        by_seed = groups.setdefault(key, {})
+        current = by_seed.get(record.seed)
+        if current is None or _recorded_at(record) > _recorded_at(current):
+            by_seed[record.seed] = record
+    return [_summarize_group(key, list(by_seed.values())) for key, by_seed in groups.items()]
+
+
+def _recorded_at(record: RunRecord) -> datetime:
+    # Parsed rather than compared as text, so differing UTC offsets still order correctly.
+    return datetime.fromisoformat(record.timestamp)
+
+
+def clean_tree_only(records: Iterable[RunRecord]) -> list[RunRecord]:
+    """Keep only records produced from a clean working tree.
+
+    Args:
+        records: Records to filter.
+
+    Returns:
+        The records without ``git_dirty``, in their original order; the published table is
+        built from these alone.
+    """
+    return [record for record in records if not record.git_dirty]
 
 
 def _summarize_group(key: tuple[str, ...], group: list[RunRecord]) -> SummaryRow:
@@ -196,9 +228,10 @@ def _summarize_group(key: tuple[str, ...], group: list[RunRecord]) -> SummaryRow
     for record in group:
         for name, value in record.metrics.items():
             values.setdefault(name, []).append(value)
-    experiment, dataset, detector, defense, attack, processing = key
+    experiment, hash_, dataset, detector, defense, attack, processing = key
     return SummaryRow(
         experiment=experiment,
+        config_hash=hash_,
         dataset=dataset,
         detector=detector,
         defense=defense,
@@ -226,13 +259,15 @@ def render_markdown(
         metrics: Metric columns, in order; a metric a row lacks shows as ``n/a``.
 
     Returns:
-        The table, one line per row after the header and separator, with each metric as
+        The table, one line per row after the header and separator, with a config-hash
+        column and each metric as
         ``mean ± std`` to three decimals.
     """
     header = [*GROUPING_FIELDS, "seeds", *metrics]
     lines = [_table_line(header), _table_line(["---"] * len(header))]
     for row in rows:
-        labels = [row.experiment, row.dataset, row.detector, row.defense, row.attack]
+        labels = [row.experiment, row.config_hash, row.dataset, row.detector, row.defense]
+        labels.append(row.attack)
         cells = [*labels, row.processing, str(row.n_seeds)]
         cells += [_format_stat(row.metrics.get(name)) for name in metrics]
         lines.append(_table_line(cells))

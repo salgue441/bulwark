@@ -1,16 +1,19 @@
-# Phase 4 (H3): linear probe over an adversarially pre-trained backbone.
-# Put an L-inf adversarially trained ImageNet checkpoint (e.g. from RobustBench) at the path
-# below, train the head with `bulwark train`, then evaluate.
+# Phase 4 (H3): linear probe over an adversarially pre-trained ResNet-50.
+# Put an L-inf adversarially trained ImageNet ResNet-50 state dict (timm key names) at
+# backbone_checkpoint. Check how that checkpoint expects inputs to be normalised: some robust
+# releases bake normalisation into the model, which would double-normalise here.
+# Train one head per seed with bulwark train (--out "runs/robust/head-s{seed}.pt"), then evaluate.
 name: defense-robust-backbone
 seeds: [0, 1, 2]
 device: cuda
 data:
   manifest: data/synthbuster/manifest.csv
-  canvas: 256
+  canvas: 224
 detector:
   name: probe
   backbone: resnet50
   pretrained: false
+  backbone_checkpoint: weights/robust/resnet50-linf.pt
   checkpoint: runs/robust/head-s{seed}.pt
 defense:
   kind: robust_backbone
@@ -20,7 +23,12 @@ attack:
   step_size: 1/255
   steps: 20
   surrogates:
+    - {name: probe, backbone: resnet50.a1_in1k, checkpoint: runs/surrogates/resnet50-head.pt}
     - {name: probe, backbone: vit_base_patch16_224.augreg2_in21k_ft_in1k, checkpoint: runs/surrogates/vitb16-head.pt}
+training:
+  epochs: 5
+  lr: 0.001
+  batch_size: 64
 processing:
   clean: []
   light: [{op: resize, scale: 0.75}, {op: jpeg, quality: 50}]

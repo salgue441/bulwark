@@ -26,7 +26,13 @@ from bulwark.data.manifest import (
 from bulwark.data.synthetic import make_synthetic_dataset
 from bulwark.evaluate import SEED_PLACEHOLDER, load_split, run_experiment
 from bulwark.models.registry import build_detector, save_head
-from bulwark.results import append_record, read_records, render_markdown, summarize_runs
+from bulwark.results import (
+    append_record,
+    clean_tree_only,
+    read_records,
+    render_markdown,
+    summarize_runs,
+)
 from bulwark.seeding import seed_everything
 from bulwark.train import TrainResult, make_loader, train_head
 
@@ -174,9 +180,15 @@ def evaluate(config_path: ConfigArg) -> None:
 def report(
     log: Annotated[Path, typer.Argument(help="Results log.")] = Path("results/log.jsonl"),
     out: Annotated[Path | None, typer.Option(help="Also write the table here.")] = None,
+    clean_only: Annotated[
+        bool, typer.Option("--clean-only", help="Drop records from a dirty working tree.")
+    ] = False,
 ) -> None:
     """Render the seed-aggregated table of a results log."""
-    table = render_markdown(summarize_runs(read_records(log)))
+    records = read_records(log)
+    if clean_only:
+        records = clean_tree_only(records)
+    table = render_markdown(summarize_runs(records))
     typer.echo(table)
     if out is not None:
         out.parent.mkdir(parents=True, exist_ok=True)

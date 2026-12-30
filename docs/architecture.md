@@ -47,7 +47,7 @@ off directly. The system therefore has four jobs:
 | Attacker goal | Evasion: a generated image is scored as real | The harmful case for a detector deployed in moderation |
 | Attacker knowledge (default) | Black-box transfer: gradients of surrogate detectors the attacker trains, not of the target | Matches Mavali et al. and realistic deployments |
 | Attacker knowledge (adaptive) | White-box on the defended model, with BPDA through non-differentiable preprocessing | A defense that only works against an unaware attacker is not a defense |
-| Budget | L∞, ε = 8/255, on the 256 × 256 canvas | Standard budget; visible artefacts are rare at this level |
+| Budget | L∞, ε = 8/255, on the canvas (the detector input size: 224 px for UnivFD) | Standard budget; visible artefacts are rare at this level |
 | Images attacked | Generated images only | Pushing real images to "fake" is a different (and cheaper) attack |
 | Channel | Perturb → save as 8-bit PNG → platform processing → detector | The attacker controls the upload, the platform controls everything after it |
 | Out of scope | Commercial detection services; attacks on training data | Only models we run ourselves are attacked |
@@ -57,7 +57,7 @@ off directly. The system therefore has four jobs:
 ```mermaid
 flowchart LR
     M[(Manifest<br/>path, label,<br/>source, generator)] --> S[Hash-based split<br/>train / val / test]
-    S --> L[Load canvas<br/>256 px centre crop,<br/>no resampling]
+    S --> L[Load canvas<br/>centre crop at the<br/>detector input size]
     L --> A{Attack<br/>fakes only}
     A -- none --> Q[Quantise to uint8]
     A -- PGD / DI on surrogates --> Q
@@ -143,11 +143,11 @@ Conventions everywhere:
 | `NoiseOp(op="noise", std)` | `std >= 0`, standard deviation on the `[0, 1]` scale. |
 | `OpSpec` | Discriminated union of the four ops on the field `op`. |
 | `SplitFractions(train, val, test)` | Each in `[0, 1]`, summing to 1 within `1e-6`. |
-| `DataConfig` | `manifest: Path`, `canvas: int = 256`, `splits: SplitFractions = 0.6/0.2/0.2`, `split_seed: int = 0`, `max_images: int \| None = None` (per split, first rows by path). |
-| `DetectorConfig` | `name: str` (registry key), `backbone: str \| None`, `checkpoint: Path \| None`, `pretrained: bool = True`, `input_size: int \| None` (overrides the backbone's). |
+| `DataConfig` | `manifest: Path`, `canvas: int = 256`, `splits: SplitFractions = 0.6/0.2/0.2`, `split_seed: int = 0`, `max_images: int \| None = None` (per split; see `load_split`). |
+| `DetectorConfig` | `name: str` (registry key), `backbone: str \| None`, `checkpoint: Path \| None`, `pretrained: bool = True`, `backbone_checkpoint: Path \| None` (state dict for the `timm` backbone itself, e.g. an adversarially trained one), `input_size: int \| None` (overrides the backbone's). |
 | `AugmentConfig` | `probability: float = 0.5`; ranges `scale = (0.5, 1.0)`, `jpeg_quality = (30, 100)`, `blur_sigma = (0.1, 3.0)`, `noise_std = (0.0, 0.03)`, each `(low, high)` with `low <= high`. |
 | `DefenseConfig` | `kind: "none" \| "augment" \| "robust_backbone" \| "preprocess" = "none"`, `augment: AugmentConfig`, `preprocess: list[OpSpec] = []`. `kind == "preprocess"` requires a non-empty `preprocess` list. |
-| `AttackConfig` | `kind: "none" \| "pgd" \| "di" = "none"`, `epsilon = 8/255`, `step_size = 2/255` (both through `parse_fraction`), `steps: int = 10`, `momentum: float = 0.0`, `random_start: bool = True`, `di_probability: float = 0.5`, `di_resize_ratio: float = 1.1` (`> 1`), `surrogates: list[DetectorConfig] = []`, `adaptive: bool = False`. |
+| `AttackConfig` | `kind: "none" \| "pgd" \| "di" = "none"`, `epsilon = 8/255`, `step_size = 2/255` (both through `parse_fraction`), `steps: int = 10`, `momentum: float = 0.0`, `random_start: bool = True`, `di_probability: float = 0.5`, `di_resize_ratio: float = 1.1` (`> 1`), `surrogates: list[DetectorConfig] = []`, `adaptive: bool = False`. `adaptive` with surrogates is rejected: an adaptive attacker differentiates through the defended target itself. |
 | `EvalConfig` | `target_fpr: float = 0.01`, `bootstrap: int = 1000`, `batch_size: int = 16`. |
 | `TrainConfig` | `epochs: int = 5`, `lr: float = 1e-3`, `batch_size: int = 32`. |
 | `ExperimentConfig` | `name`, `seeds: list[int]` (non-empty, unique), `data`, `detector`, `defense`, `attack`, `processing: dict[str, list[OpSpec]] = {"clean": []}`, `evaluation`, `training`, `results_log: Path = results/log.jsonl`, `device: str = "cpu"`. |
@@ -209,7 +209,7 @@ Conventions everywhere:
 | `TinyBackbone(feature_dim=16, input_size=32)` | Small CNN for tests and smoke runs; mean and std 0.5. The `tiny` detector initialises it from a fixed seed, independent of global random state, so it behaves like pretrained weights. |
 | `ClipBackbone(visual, feature_dim, input_size=224)` / `ClipBackbone.from_open_clip(model_name, pretrained)` | CLIP image encoder with CLIP mean and std. The factory imports `open_clip` lazily and raises `ImportError` naming the `models` extra. |
 | `TimmBackbone(model, feature_dim, input_size, mean, std)` / `TimmBackbone.from_timm(model_name, pretrained, checkpoint=None)` | Feature extractor (`num_classes=0`); mean, std and input size come from `pretrained_cfg`. An optional state dict is loaded into the backbone. |
-| `register_detector(name)` / `build_detector(config) -> Detector` | Registry: `tiny`, `univfd` (CLIP ViT-L/14, OpenAI weights, linear head), `probe` (linear head over the `timm` backbone named in `config.backbone`), `commfor` (Community Forensics; a `timm` ViT, `vit_small_patch16_384` unless `config.backbone` says otherwise, whose full state dict comes from `checkpoint`). `probe` without a backbone raises `ValueError`. Unknown names raise `KeyError` listing the known ones. `config.input_size` overrides the backbone's. If `config.checkpoint` is set it is loaded with `load_checkpoint`. |
+| `register_detector(name)` / `build_detector(config) -> Detector` | Registry: `tiny`, `univfd` (CLIP ViT-L/14 with QuickGELU, as the OpenAI weights were trained, `open_clip` name `ViT-L-14-quickgelu`; linear head), `probe` (linear head over the `timm` backbone named in `config.backbone`), `commfor` (Community Forensics; a `timm` ViT, `vit_small_patch16_384` unless `config.backbone` says otherwise, whose full state dict comes from `checkpoint`). `probe` and `commfor` pass `backbone_checkpoint` to `from_timm`. `probe` without a backbone raises `ValueError`, and so does `probe` with `pretrained: false` and no `backbone_checkpoint`, which would silently be a probe over random features. Unknown names raise `KeyError` listing the known ones. `config.input_size` overrides the backbone's. If `config.checkpoint` is set it is loaded with `load_checkpoint`. |
 | `load_checkpoint(detector, path)` | Accepts a head-only state dict (`weight`/`bias`, as UnivFD ships `fc_weights.pth`, or `head.weight`/`head.bias`, or `fc.*`) or a full detector state dict (`backbone.*` and `head.*`). Raises `ValueError` when neither matches. |
 | `save_head(detector, path)` | Writes `{"head.weight", "head.bias"}`. |
 
@@ -254,8 +254,9 @@ Conventions everywhere:
 | `append_record(path, record)` / `read_records(path)` | JSON Lines, append-only, parent directories created. A missing log reads as empty. |
 | `git_state(runner=...) -> (sha, dirty)` | `runner` executes a git argument list and returns stdout; any failure yields `("unknown", True)`. |
 | `package_versions(names) -> dict[str, str]` | `"missing"` for packages that are not installed. |
-| `summarize_runs(records) -> list[SummaryRow]` | Groups by experiment, dataset, detector, defense, attack and processing; each metric becomes `(mean, std)` over seeds, with `n_seeds`. |
-| `render_markdown(rows, metrics=("auroc", "tpr_at_fpr")) -> str` | A Markdown table with `mean ± std` to three decimals. |
+| `summarize_runs(records) -> list[SummaryRow]` | Groups by experiment, config hash, dataset, detector, defense, attack and processing. Within a group each seed counts once, the record with the latest timestamp winning, so a rerun replaces rather than pools. Each metric becomes `(mean, std)` over seeds; `n_seeds` counts distinct seeds. `SummaryRow` carries `config_hash`. |
+| `clean_tree_only(records) -> list[RunRecord]` | Drops records with `git_dirty`; the published table uses only these. |
+| `render_markdown(rows, metrics=("auroc", "tpr_at_fpr")) -> str` | A Markdown table with a config-hash column and `mean ± std` to three decimals. |
 
 ### `bulwark.train`
 
@@ -270,7 +271,7 @@ Conventions everywhere:
 | Item | Contract |
 |---|---|
 | `for_seed(detector_config, seed) -> DetectorConfig` | Replaces `{seed}` in the checkpoint path, so each seed loads the head trained under it. Applied to the target and every surrogate. |
-| `load_split(data_config, split) -> (rows, root)` | Reads the manifest, splits it, truncates to `max_images`; `root` is the manifest's directory. |
+| `load_split(data_config, split) -> (rows, root)` | Reads the manifest and splits it. With `max_images`, keeps a class-balanced subset: up to half of the cap from each label (the other label fills any shortfall), chosen within each label by `derive_seed(split_seed, "subsample", path)` order, so the subset spans generators instead of the first directories alphabetically. Rows sorted by path; `root` is the manifest's directory. |
 | `run_experiment(config, *, build=build_detector) -> list[RunRecord]` | For each seed: seed everything, build the target detector and apply the defense, build the attacked models (surrogates if any; otherwise the target itself, wrapped in the defense when `adaptive` and bare when not), attack generated test images only, then for every processing chain process, score with the defended detector and summarise. One record per seed and chain. `build` is injected so tests run on the tiny detector. |
 
 ### `bulwark.cli`
@@ -283,7 +284,7 @@ Conventions everywhere:
 | `bulwark hash CONFIG` | Print the config hash. |
 | `bulwark train CONFIG --seed K --out FILE` | Train the head on the train split, select on the val split (augmented when `defense.kind == augment`) and save it; `{seed}` in `FILE` is replaced. |
 | `bulwark evaluate CONFIG` | Run the experiment, append records to the log and print the table. |
-| `bulwark report [LOG] [--out FILE]` | Render the seed-aggregated table. |
+| `bulwark report [LOG] [--out FILE] [--clean-only]` | Render the seed-aggregated table; `--clean-only` drops dirty-tree rows. |
 
 ## 6. Configuration
 
@@ -322,7 +323,11 @@ are fixed here, before any defense is compared, and must not be tuned on test da
 
 **Crop, don't resize, when loading.** Generator fingerprints live in high frequencies, and a
 resampling step on load would act like a defense applied to every image, clean or not. The canvas
-is a native-resolution centre crop; resizing happens only where the protocol says so.
+is a native-resolution centre crop, and each config sets `canvas` to the detector's input size
+(224 for UnivFD and the surrogates, 384 for Community Forensics), so clean images reach the
+backbone without resampling. The detector resizes only images the protocol has already resized,
+and any config whose canvas differs from the input size accepts one resampling step on every
+image.
 
 **Normalisation inside the model.** Attacks, ε-balls and quantisation all live in pixel space. A
 detector that expected normalised input would make every attack carry per-backbone constants.

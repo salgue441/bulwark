@@ -1,11 +1,12 @@
-# Phase 2 baseline: UnivFD on Synthbuster under the three processing chains, no attack.
+# Phase 2 baseline: the released UnivFD head under the three processing chains, no attack.
 # Weights: fc_weights.pth from the UnivFD release; CLIP ViT-L/14 comes from open_clip.
+# The canvas equals the detector input (224), so clean images are never resampled.
 name: univfd-clean
 seeds: [0, 1, 2]
 device: cuda
 data:
   manifest: data/synthbuster/manifest.csv
-  canvas: 256
+  canvas: 224
 detector:
   name: univfd
   checkpoint: weights/univfd/fc_weights.pth

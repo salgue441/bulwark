@@ -1,12 +1,12 @@
-# Phase 4 (H2): degradation-augmented training of the UnivFD head.
-#   bulwark train configs/defense-augment.yaml --seed 0 --out runs/augment/head-s{seed}.pt
-# for seeds 0, 1 and 2, then evaluate: {seed} picks each seed's head.
+# Phase 4 (H2): degradation-augmented training of the UnivFD head. Compare with univfd-retrained.
+#   bulwark train configs/defense-augment.yaml --seed K --out "runs/augment/head-s{seed}.pt"
+# for K = 0, 1, 2, then evaluate: {seed} picks each seed's head.
 name: defense-augment
 seeds: [0, 1, 2]
 device: cuda
 data:
   manifest: data/synthbuster/manifest.csv
-  canvas: 256
+  canvas: 224
 detector:
   name: univfd
   checkpoint: runs/augment/head-s{seed}.pt
@@ -25,6 +25,11 @@ attack:
   steps: 20
   surrogates:
     - {name: probe, backbone: resnet50.a1_in1k, checkpoint: runs/surrogates/resnet50-head.pt}
+    - {name: probe, backbone: vit_base_patch16_224.augreg2_in21k_ft_in1k, checkpoint: runs/surrogates/vitb16-head.pt}
+training:
+  epochs: 5
+  lr: 0.001
+  batch_size: 64
 processing:
   clean: []
   light: [{op: resize, scale: 0.75}, {op: jpeg, quality: 50}]
@@ -33,8 +38,4 @@ processing:
     - {op: blur, sigma: 1.0}
     - {op: noise, std: 0.01}
     - {op: jpeg, quality: 20}
-training:
-  epochs: 5
-  lr: 0.001
-  batch_size: 64
 results_log: results/log.jsonl

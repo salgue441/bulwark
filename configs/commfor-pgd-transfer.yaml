@@ -1,11 +1,13 @@
-# Phase 3 (H1): the same transferred attack against Community Forensics.
-# `backbone` and `input_size` must match the released checkpoint; confirm both before running.
+# Phase 3 (H1): the transferred attack against Community Forensics.
+# NOT RUNNABLE YET: the released weights must first be converted to backbone.model.* / head.*
+# keys (phase 3), and backbone and input size confirmed against the release. The surrogates
+# resize the 384 canvas to their own 224 input internally, so the same checkpoints serve.
 name: commfor-pgd-transfer
 seeds: [0, 1, 2]
 device: cuda
 data:
   manifest: data/synthbuster/manifest.csv
-  canvas: 256
+  canvas: 384
 detector:
   name: commfor
   backbone: vit_small_patch16_384

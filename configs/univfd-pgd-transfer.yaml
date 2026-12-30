@@ -1,11 +1,12 @@
-# Phase 2: transferred PGD from attacker-trained probes onto UnivFD (reproduction of the
-# black-box setting). Train each surrogate first with `bulwark train` on its own config.
+# Phase 2: PGD transferred from attacker-trained probes onto the released UnivFD head.
+# Train both surrogates first (configs/surrogate-*.yaml). Every compared config uses the same
+# surrogate ensemble, so differences come from the defense, not the attack.
 name: univfd-pgd-transfer
 seeds: [0, 1, 2]
 device: cuda
 data:
   manifest: data/synthbuster/manifest.csv
-  canvas: 256
+  canvas: 224
 detector:
   name: univfd
   checkpoint: weights/univfd/fc_weights.pth

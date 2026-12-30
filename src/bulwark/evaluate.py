@@ -37,13 +37,19 @@ EVALUATED_SPLIT = "test"
 def load_split(data_config: DataConfig, split: str) -> tuple[list[ManifestRow], Path]:
     """Read one split of the manifest.
 
+    With ``data_config.max_images`` set, a class-balanced subset is kept: half the cap per
+    label, the extra row of an odd cap going to generated images (the attacked class), and the
+    other label filling any shortfall. Within each label rows are taken in
+    ``derive_seed(split_seed, "subsample", path)`` order, so the subset spans generators rather
+    than the alphabetically first directories.
+
     Args:
         data_config: Where the manifest is and how it is split.
         split: ``train``, ``val`` or ``test``.
 
     Returns:
-        ``(rows, root)``: the split's rows sorted by path and truncated to
-        ``data_config.max_images``, and the manifest's directory the row paths are relative to.
+        ``(rows, root)``: the split's (possibly capped) rows sorted by path, and the manifest's
+        directory the row paths are relative to.
 
     Raises:
         KeyError: If ``split`` is not one of the three split names.
@@ -53,8 +59,20 @@ def load_split(data_config: DataConfig, split: str) -> tuple[list[ManifestRow], 
     rows = read_manifest(data_config.manifest)
     selected = assign_splits(rows, data_config.splits, data_config.split_seed)[split]
     if data_config.max_images is not None:
-        selected = selected[: data_config.max_images]
+        selected = _balanced_subset(selected, data_config.max_images, data_config.split_seed)
     return selected, data_config.manifest.parent
+
+
+def _balanced_subset(rows: Sequence[ManifestRow], cap: int, split_seed: int) -> list[ManifestRow]:
+    real = _in_subsample_order([row for row in rows if row.label == 0], split_seed)
+    generated = _in_subsample_order([row for row in rows if row.label == 1], split_seed)
+    n_generated = min(len(generated), max(cap - cap // 2, cap - len(real)))
+    n_real = min(len(real), cap - n_generated)
+    return sorted(real[:n_real] + generated[:n_generated], key=lambda row: row.path)
+
+
+def _in_subsample_order(rows: list[ManifestRow], split_seed: int) -> list[ManifestRow]:
+    return sorted(rows, key=lambda row: derive_seed(split_seed, "subsample", row.path))
 
 
 @dataclass(frozen=True, slots=True)

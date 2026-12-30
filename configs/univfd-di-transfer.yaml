@@ -1,21 +1,21 @@
-# Phase 2: diverse-input MI-FGSM transferred from attacker-trained probes onto UnivFD.
+# Phase 2: diverse-input MI-FGSM transferred from the same surrogates onto UnivFD.
 name: univfd-di-transfer
 seeds: [0, 1, 2]
 device: cuda
 data:
   manifest: data/synthbuster/manifest.csv
-  canvas: 256
+  canvas: 224
 detector:
   name: univfd
   checkpoint: weights/univfd/fc_weights.pth
 attack:
   kind: di
-  momentum: 1.0
-  di_probability: 0.5
-  di_resize_ratio: 1.1
   epsilon: 8/255
   step_size: 1/255
   steps: 20
+  momentum: 1.0
+  di_probability: 0.5
+  di_resize_ratio: 1.1
   surrogates:
     - {name: probe, backbone: resnet50.a1_in1k, checkpoint: runs/surrogates/resnet50-head.pt}
     - {name: probe, backbone: vit_base_patch16_224.augreg2_in21k_ft_in1k, checkpoint: runs/surrogates/vitb16-head.pt}

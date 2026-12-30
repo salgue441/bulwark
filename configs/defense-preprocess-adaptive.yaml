@@ -1,11 +1,11 @@
-# Phase 4: JPEG + blur input preprocessing in front of UnivFD, against an attacker who knows it
-# (white-box through the defense with straight-through gradients).
+# Phase 4: blur + JPEG input preprocessing in front of UnivFD, against an attacker who knows it
+# (white-box through the defense with straight-through gradients). Compare with univfd-whitebox.
 name: defense-preprocess-adaptive
 seeds: [0, 1, 2]
 device: cuda
 data:
   manifest: data/synthbuster/manifest.csv
-  canvas: 256
+  canvas: 224
 detector:
   name: univfd
   checkpoint: weights/univfd/fc_weights.pth
