@@ -78,6 +78,9 @@ src = ["src", "tests"]
 select = ["E", "F", "I", "B", "UP", "SIM", "PL", "NPY", "RUF", "D"]
 ignore = ["PLR2004"]
 
+[tool.ruff.lint.isort]
+known-first-party = ["bulwark"]
+
 [tool.ruff.lint.pydocstyle]
 convention = "google"
 

@@ -1,0 +1,167 @@
+import pytest
+import torch
+
+from bulwark.config import DetectorConfig
+from bulwark.models.backbones import ClipBackbone, TimmBackbone, TinyBackbone
+from bulwark.models.base import Detector
+from bulwark.models.registry import (
+    build_detector,
+    load_checkpoint,
+    register_detector,
+    save_head,
+)
+
+
+def _fill_head(detector, weight: float, bias: float) -> None:
+    with torch.no_grad():
+        detector.head.weight.fill_(weight)
+        detector.head.bias.fill_(bias)
+
+
+def _assert_same_head(a, b) -> None:
+    torch.testing.assert_close(a.head.weight, b.head.weight)
+    torch.testing.assert_close(a.head.bias, b.head.bias)
+
+
+# build_detector / register_detector
+
+
+def test_build_tiny_detector():
+    detector = build_detector(DetectorConfig(name="tiny", pretrained=False))
+
+    assert isinstance(detector, Detector)
+    assert isinstance(detector.backbone, TinyBackbone)
+
+
+def test_built_tiny_detector_scores_images(images):
+    detector = build_detector(DetectorConfig(name="tiny", pretrained=False))
+
+    assert detector(images).shape == (4,)
+
+
+def test_unknown_detector_raises_key_error_listing_known_names():
+    with pytest.raises(KeyError) as excinfo:
+        build_detector(DetectorConfig(name="no-such-detector"))
+
+    message = str(excinfo.value)
+    assert all(name in message for name in ("tiny", "univfd", "probe", "commfor"))
+
+
+def test_input_size_overrides_backbone_input_size():
+    detector = build_detector(DetectorConfig(name="tiny", pretrained=False, input_size=48))
+
+    assert detector.backbone.input_size == 48
+
+
+def test_input_size_override_still_scores_images(images):
+    detector = build_detector(DetectorConfig(name="tiny", pretrained=False, input_size=48))
+
+    assert detector(images).shape == (4,)
+
+
+def test_checkpoint_in_config_is_loaded(make_tiny_detector, tmp_path):
+    source = make_tiny_detector(seed=5)
+    _fill_head(source, 0.125, -0.5)
+    path = tmp_path / "head.pt"
+    save_head(source, path)
+
+    detector = build_detector(DetectorConfig(name="tiny", pretrained=False, checkpoint=path))
+
+    _assert_same_head(detector, source)
+
+
+def test_register_detector_makes_name_buildable(make_tiny_detector):
+    built = make_tiny_detector()
+    seen = []
+
+    @register_detector("test-registered-detector")
+    def _build(config):
+        seen.append(config.name)
+        return built
+
+    detector = build_detector(DetectorConfig(name="test-registered-detector", pretrained=False))
+
+    assert detector is built
+    assert seen == ["test-registered-detector"]
+
+
+def test_build_univfd_uses_clip_vit_l14(fake_open_clip):
+    detector = build_detector(DetectorConfig(name="univfd"))
+
+    args, kwargs = fake_open_clip.calls[-1]
+    model_name = kwargs.get("model_name", args[0] if args else None)
+    assert model_name == "ViT-L-14"
+    assert isinstance(detector.backbone, ClipBackbone)
+
+
+def test_build_probe_uses_named_timm_backbone(fake_timm, images):
+    detector = build_detector(DetectorConfig(name="probe", backbone="fake_vit", pretrained=False))
+
+    args, kwargs = fake_timm.calls[-1]
+    assert kwargs.get("model_name", args[0] if args else None) == "fake_vit"
+    assert isinstance(detector.backbone, TimmBackbone)
+    assert detector(images).shape == (4,)
+
+
+def test_build_commfor_uses_timm_backbone(fake_timm, images):
+    detector = build_detector(DetectorConfig(name="commfor", pretrained=False))
+
+    assert isinstance(detector.backbone, TimmBackbone)
+    assert detector(images).shape == (4,)
+
+
+# load_checkpoint / save_head
+
+
+@pytest.mark.parametrize("prefix", ["", "head.", "fc."])
+def test_load_checkpoint_accepts_head_only_state_dicts(make_tiny_detector, tmp_path, prefix):
+    detector = make_tiny_detector()
+    weight = torch.linspace(-1.0, 1.0, 16).reshape(1, 16)
+    bias = torch.tensor([0.75])
+    path = tmp_path / "head.pt"
+    torch.save({f"{prefix}weight": weight, f"{prefix}bias": bias}, path)
+
+    load_checkpoint(detector, path)
+
+    torch.testing.assert_close(detector.head.weight, weight)
+    torch.testing.assert_close(detector.head.bias, bias)
+
+
+def test_load_checkpoint_accepts_full_detector_state_dict(make_tiny_detector, tmp_path, images):
+    source = make_tiny_detector(seed=1).eval()
+    target = make_tiny_detector(seed=2).eval()
+    path = tmp_path / "detector.pt"
+    torch.save(source.state_dict(), path)
+
+    load_checkpoint(target, path)
+
+    with torch.no_grad():
+        torch.testing.assert_close(target(images), source(images))
+
+
+def test_load_checkpoint_rejects_unrecognised_keys(make_tiny_detector, tmp_path):
+    path = tmp_path / "bad.pt"
+    torch.save({"something.else": torch.zeros(3)}, path)
+
+    with pytest.raises(ValueError):
+        load_checkpoint(make_tiny_detector(), path)
+
+
+def test_save_head_writes_only_head_parameters(make_tiny_detector, tmp_path):
+    path = tmp_path / "head.pt"
+
+    save_head(make_tiny_detector(), path)
+
+    assert set(torch.load(path, weights_only=True)) == {"head.weight", "head.bias"}
+
+
+def test_save_head_round_trips_through_load_checkpoint(make_tiny_detector, tmp_path):
+    source = make_tiny_detector(seed=3)
+    _fill_head(source, -0.25, 1.5)
+    target = make_tiny_detector(seed=4)
+    path = tmp_path / "head.pt"
+
+    save_head(source, path)
+    load_checkpoint(target, path)
+
+    _assert_same_head(target, source)
