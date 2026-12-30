@@ -6,7 +6,7 @@ factories that need them, so the rest of the package installs and tests without 
 
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Self
+from typing import Any, Self
 
 import torch
 from torch import nn
@@ -171,8 +171,10 @@ class TimmBackbone(nn.Module):
             import timm  # noqa: PLC0415
         except ImportError as error:
             raise ImportError(_MISSING_EXTRA.format(package="timm")) from error
-        # timm is untyped; its model attributes are read here, at the adapter boundary only.
-        created = timm.create_model(model_name, pretrained=pretrained, num_classes=0)
+        # timm's model attributes are dynamic (``pretrained_cfg``, ``num_features``), so they are
+        # read untyped here, at the adapter boundary only. Annotating as Any keeps this the same
+        # whether or not mypy can see timm's own annotations.
+        created: Any = timm.create_model(model_name, pretrained=pretrained, num_classes=0)
         model: nn.Module = created
         if checkpoint is not None:
             model.load_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True))
