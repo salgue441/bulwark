@@ -1,0 +1,40 @@
+# Phase 4 (H2): degradation-augmented training of the UnivFD head.
+#   bulwark train configs/defense-augment.yaml --seed 0 --out runs/augment/head-s0.pt
+# then evaluate with the trained head (one checkpoint per seed).
+name: defense-augment
+seeds: [0, 1, 2]
+device: cuda
+data:
+  manifest: data/synthbuster/manifest.csv
+  canvas: 256
+detector:
+  name: univfd
+  checkpoint: runs/augment/head-s0.pt
+defense:
+  kind: augment
+  augment:
+    probability: 0.5
+    scale: [0.5, 1.0]
+    jpeg_quality: [30, 100]
+    blur_sigma: [0.1, 3.0]
+    noise_std: [0.0, 0.03]
+attack:
+  kind: pgd
+  epsilon: 8/255
+  step_size: 1/255
+  steps: 20
+  surrogates:
+    - {name: probe, backbone: resnet50.a1_in1k, checkpoint: runs/surrogates/resnet50-head.pt}
+processing:
+  clean: []
+  light: [{op: resize, scale: 0.75}, {op: jpeg, quality: 50}]
+  heavy:
+    - {op: resize, scale: 0.5}
+    - {op: blur, sigma: 1.0}
+    - {op: noise, std: 0.01}
+    - {op: jpeg, quality: 20}
+training:
+  epochs: 5
+  lr: 0.001
+  batch_size: 64
+results_log: results/log.jsonl

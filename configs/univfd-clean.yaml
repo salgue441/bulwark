@@ -1,0 +1,20 @@
+# Phase 2 baseline: UnivFD on Synthbuster under the three processing chains, no attack.
+# Weights: fc_weights.pth from the UnivFD release; CLIP ViT-L/14 comes from open_clip.
+name: univfd-clean
+seeds: [0, 1, 2]
+device: cuda
+data:
+  manifest: data/synthbuster/manifest.csv
+  canvas: 256
+detector:
+  name: univfd
+  checkpoint: weights/univfd/fc_weights.pth
+processing:
+  clean: []
+  light: [{op: resize, scale: 0.75}, {op: jpeg, quality: 50}]
+  heavy:
+    - {op: resize, scale: 0.5}
+    - {op: blur, sigma: 1.0}
+    - {op: noise, std: 0.01}
+    - {op: jpeg, quality: 20}
+results_log: results/log.jsonl

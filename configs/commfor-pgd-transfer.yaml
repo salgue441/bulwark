@@ -1,0 +1,30 @@
+# Phase 3 (H1): the same transferred attack against Community Forensics.
+# `backbone` and `input_size` must match the released checkpoint; confirm both before running.
+name: commfor-pgd-transfer
+seeds: [0, 1, 2]
+device: cuda
+data:
+  manifest: data/synthbuster/manifest.csv
+  canvas: 256
+detector:
+  name: commfor
+  backbone: vit_small_patch16_384
+  pretrained: false
+  checkpoint: weights/commfor/model.pt
+attack:
+  kind: pgd
+  epsilon: 8/255
+  step_size: 1/255
+  steps: 20
+  surrogates:
+    - {name: probe, backbone: resnet50.a1_in1k, checkpoint: runs/surrogates/resnet50-head.pt}
+    - {name: probe, backbone: vit_base_patch16_224.augreg2_in21k_ft_in1k, checkpoint: runs/surrogates/vitb16-head.pt}
+processing:
+  clean: []
+  light: [{op: resize, scale: 0.75}, {op: jpeg, quality: 50}]
+  heavy:
+    - {op: resize, scale: 0.5}
+    - {op: blur, sigma: 1.0}
+    - {op: noise, std: 0.01}
+    - {op: jpeg, quality: 20}
+results_log: results/log.jsonl

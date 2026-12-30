@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+dist/
+build/
+
+# Datasets, weights and run outputs stay local; their sources are documented in the README.
+data/
+weights/
+runs/
+results/*.jsonl

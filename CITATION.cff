@@ -1,0 +1,14 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "bulwark: low-cost defenses for AI-generated image detectors under processing and transferred attacks"
+authors:
+  - family-names: Salguero
+    given-names: Carlos
+version: 0.1.0
+date-released: 2026-12-30
+license: MIT
+repository-code: "https://github.com/salgue441/bulwark"
+keywords:
+  - synthetic image detection
+  - adversarial robustness
+  - image forensics

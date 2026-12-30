@@ -1,0 +1,15 @@
+# Attacker-side surrogate: a linear probe the attacker trains on their own split.
+#   bulwark train configs/surrogate-vitb16.yaml --seed 0 --out runs/surrogates/vitb16-head.pt
+name: surrogate-vitb16
+seeds: [0]
+device: cuda
+data:
+  manifest: data/synthbuster/manifest.csv
+  canvas: 256
+detector:
+  name: probe
+  backbone: vit_base_patch16_224.augreg2_in21k_ft_in1k
+training:
+  epochs: 5
+  lr: 0.001
+  batch_size: 64

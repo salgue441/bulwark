@@ -1,0 +1,32 @@
+# Phase 4 (H3): linear probe over an adversarially pre-trained backbone.
+# Put an L-inf adversarially trained ImageNet checkpoint (e.g. from RobustBench) at the path
+# below, train the head with `bulwark train`, then evaluate.
+name: defense-robust-backbone
+seeds: [0, 1, 2]
+device: cuda
+data:
+  manifest: data/synthbuster/manifest.csv
+  canvas: 256
+detector:
+  name: probe
+  backbone: resnet50
+  pretrained: false
+  checkpoint: runs/robust/head-s0.pt
+defense:
+  kind: robust_backbone
+attack:
+  kind: pgd
+  epsilon: 8/255
+  step_size: 1/255
+  steps: 20
+  surrogates:
+    - {name: probe, backbone: vit_base_patch16_224.augreg2_in21k_ft_in1k, checkpoint: runs/surrogates/vitb16-head.pt}
+processing:
+  clean: []
+  light: [{op: resize, scale: 0.75}, {op: jpeg, quality: 50}]
+  heavy:
+    - {op: resize, scale: 0.5}
+    - {op: blur, sigma: 1.0}
+    - {op: noise, std: 0.01}
+    - {op: jpeg, quality: 20}
+results_log: results/log.jsonl

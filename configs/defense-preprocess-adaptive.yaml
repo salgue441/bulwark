@@ -1,0 +1,31 @@
+# Phase 4: JPEG + blur input preprocessing in front of UnivFD, against an attacker who knows it
+# (white-box through the defense with straight-through gradients).
+name: defense-preprocess-adaptive
+seeds: [0, 1, 2]
+device: cuda
+data:
+  manifest: data/synthbuster/manifest.csv
+  canvas: 256
+detector:
+  name: univfd
+  checkpoint: weights/univfd/fc_weights.pth
+defense:
+  kind: preprocess
+  preprocess:
+    - {op: blur, sigma: 0.5}
+    - {op: jpeg, quality: 75}
+attack:
+  kind: pgd
+  epsilon: 8/255
+  step_size: 1/255
+  steps: 20
+  adaptive: true
+processing:
+  clean: []
+  light: [{op: resize, scale: 0.75}, {op: jpeg, quality: 50}]
+  heavy:
+    - {op: resize, scale: 0.5}
+    - {op: blur, sigma: 1.0}
+    - {op: noise, std: 0.01}
+    - {op: jpeg, quality: 20}
+results_log: results/log.jsonl

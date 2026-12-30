@@ -80,7 +80,7 @@ The three defenses enter at different points:
 | Input preprocessing | Inference, before the detector | `PreprocessedDetector` wraps the detector; the adaptive attacker differentiates through it with BPDA |
 
 Phases of the study map onto configurations rather than code: phase 2 is
-`configs/univfd-pgd.yaml`, phase 3 adds detector and dataset entries, phase 4 adds one config per
+`configs/univfd-pgd-transfer.yaml`, phase 3 adds detector and dataset entries, phase 4 adds one config per
 defense. The code is complete for every phase; what changes is data and weights.
 
 ## 4. Package layout

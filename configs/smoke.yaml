@@ -1,0 +1,32 @@
+# Offline smoke run on the synthetic dataset: `bulwark synth data/synthetic` first.
+# Exercises every stage of the protocol on a CPU in seconds.
+name: smoke
+seeds: [0, 1, 2]
+device: cpu
+data:
+  manifest: data/synthetic/manifest.csv
+  canvas: 32
+detector:
+  name: tiny
+  checkpoint: runs/smoke/head.pt
+attack:
+  kind: pgd
+  epsilon: 8/255
+  step_size: 2/255
+  steps: 5
+processing:
+  clean: []
+  light: [{op: resize, scale: 0.75}, {op: jpeg, quality: 50}]
+  heavy:
+    - {op: resize, scale: 0.5}
+    - {op: blur, sigma: 1.0}
+    - {op: noise, std: 0.01}
+    - {op: jpeg, quality: 20}
+evaluation:
+  bootstrap: 200
+  batch_size: 16
+training:
+  epochs: 10
+  lr: 0.01
+  batch_size: 16
+results_log: results/smoke.jsonl
