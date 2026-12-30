@@ -100,7 +100,7 @@ uv run bulwark report results/smoke.jsonl
 ```
 
 `report` aggregates the three seeds into the same kind of table the study will publish. On a
-laptop CPU the whole run takes about two minutes and prints something like:
+CPU the whole run takes a few minutes and prints something like:
 
 | experiment | attack | processing | seeds | auroc |
 | --- | --- | --- | --- | --- |
