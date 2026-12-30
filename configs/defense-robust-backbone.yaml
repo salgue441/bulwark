@@ -11,7 +11,7 @@ detector:
   name: probe
   backbone: resnet50
   pretrained: false
-  checkpoint: runs/robust/head-s0.pt
+  checkpoint: runs/robust/head-s{seed}.pt
 defense:
   kind: robust_backbone
 attack:

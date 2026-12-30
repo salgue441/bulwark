@@ -247,3 +247,13 @@ def test_report_writes_to_out_file(runner: CliRunner, evaluated_log: Path, tmp_p
     assert "±" in text
     assert "|" in text
     assert "clean" in text
+
+
+def test_train_resolves_seed_placeholder_in_out(
+    runner: CliRunner, base_config: ExperimentConfig, write_config: WriteConfig, tmp_path: Path
+) -> None:
+    config_path = write_config(base_config, tmp_path / "train.yaml")
+
+    _ok(runner, "train", str(config_path), "--seed", "1", "--out", str(tmp_path / "h-{seed}.pt"))
+
+    assert (tmp_path / "h-1.pt").is_file()

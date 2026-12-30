@@ -170,3 +170,16 @@ def test_save_head_round_trips_through_load_checkpoint(make_tiny_detector, tmp_p
 def test_build_probe_without_backbone_raises_value_error():
     with pytest.raises(ValueError):
         build_detector(DetectorConfig(name="probe"))
+
+
+def test_tiny_backbone_is_fixed_whatever_the_global_seed():
+    # A backbone is a fixed feature extractor, like pretrained weights: heads trained under one
+    # seed must stay valid when evaluation rebuilds the detector under another.
+    torch.manual_seed(1)
+    first = build_detector(DetectorConfig(name="tiny"))
+    torch.manual_seed(2)
+    second = build_detector(DetectorConfig(name="tiny"))
+    for a, b in zip(
+        first.backbone.state_dict().values(), second.backbone.state_dict().values(), strict=True
+    ):
+        assert torch.equal(a, b)

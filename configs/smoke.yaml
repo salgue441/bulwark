@@ -1,4 +1,5 @@
-# Offline smoke run on the synthetic dataset: `bulwark synth data/synthetic` first.
+# Offline smoke run on the synthetic dataset: `bulwark synth data/synthetic`, then
+# `bulwark train configs/smoke.yaml --seed K --out "runs/smoke/head-s{seed}.pt"` for K = 0, 1, 2.
 # Exercises every stage of the protocol on a CPU in seconds.
 name: smoke
 seeds: [0, 1, 2]
@@ -8,7 +9,7 @@ data:
   canvas: 32
 detector:
   name: tiny
-  checkpoint: runs/smoke/head.pt
+  checkpoint: runs/smoke/head-s{seed}.pt
 attack:
   kind: pgd
   epsilon: 8/255
@@ -27,6 +28,6 @@ evaluation:
   batch_size: 16
 training:
   epochs: 10
-  lr: 0.01
+  lr: 0.05
   batch_size: 16
 results_log: results/smoke.jsonl

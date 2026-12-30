@@ -206,7 +206,7 @@ Conventions everywhere:
 | `Backbone` | Protocol for an `nn.Module` with `feature_dim`, `input_size`, `mean`, `std` (RGB triples) and `forward(normalised) -> [B, feature_dim]`. |
 | `Detector(backbone, head=None)` | `forward(x) -> [B]` logits: bilinear resize to `input_size` if needed (antialiased when shrinking), normalise with the backbone's mean and std, extract features, apply the head (`nn.Linear(feature_dim, 1)` by default). Differentiable end to end. |
 | `Detector.freeze_backbone()` | Sets `requires_grad=False` on backbone parameters and puts the backbone in eval mode. |
-| `TinyBackbone(feature_dim=16, input_size=32)` | Small CNN for tests and smoke runs; mean and std 0.5. |
+| `TinyBackbone(feature_dim=16, input_size=32)` | Small CNN for tests and smoke runs; mean and std 0.5. The `tiny` detector initialises it from a fixed seed, independent of global random state, so it behaves like pretrained weights. |
 | `ClipBackbone(visual, feature_dim, input_size=224)` / `ClipBackbone.from_open_clip(model_name, pretrained)` | CLIP image encoder with CLIP mean and std. The factory imports `open_clip` lazily and raises `ImportError` naming the `models` extra. |
 | `TimmBackbone(model, feature_dim, input_size, mean, std)` / `TimmBackbone.from_timm(model_name, pretrained, checkpoint=None)` | Feature extractor (`num_classes=0`); mean, std and input size come from `pretrained_cfg`. An optional state dict is loaded into the backbone. |
 | `register_detector(name)` / `build_detector(config) -> Detector` | Registry: `tiny`, `univfd` (CLIP ViT-L/14, OpenAI weights, linear head), `probe` (linear head over the `timm` backbone named in `config.backbone`), `commfor` (Community Forensics; a `timm` ViT, `vit_small_patch16_384` unless `config.backbone` says otherwise, whose full state dict comes from `checkpoint`). `probe` without a backbone raises `ValueError`. Unknown names raise `KeyError` listing the known ones. `config.input_size` overrides the backbone's. If `config.checkpoint` is set it is loaded with `load_checkpoint`. |
@@ -269,6 +269,7 @@ Conventions everywhere:
 
 | Item | Contract |
 |---|---|
+| `for_seed(detector_config, seed) -> DetectorConfig` | Replaces `{seed}` in the checkpoint path, so each seed loads the head trained under it. Applied to the target and every surrogate. |
 | `load_split(data_config, split) -> (rows, root)` | Reads the manifest, splits it, truncates to `max_images`; `root` is the manifest's directory. |
 | `run_experiment(config, *, build=build_detector) -> list[RunRecord]` | For each seed: seed everything, build the target detector and apply the defense, build the attacked models (surrogates if any; otherwise the target itself, wrapped in the defense when `adaptive` and bare when not), attack generated test images only, then for every processing chain process, score with the defended detector and summarise. One record per seed and chain. `build` is injected so tests run on the tiny detector. |
 
@@ -280,7 +281,7 @@ Conventions everywhere:
 | `bulwark manifest DIR --out FILE --label real\|fake --source NAME [--generator NAME] [--append]` | Scan a directory into a manifest. |
 | `bulwark splits CONFIG` | Print split sizes per generator and the manifest hash. |
 | `bulwark hash CONFIG` | Print the config hash. |
-| `bulwark train CONFIG --seed K --out FILE` | Train the head (augmented when `defense.kind == augment`) and save it. |
+| `bulwark train CONFIG --seed K --out FILE` | Train the head on the train split, select on the val split (augmented when `defense.kind == augment`) and save it; `{seed}` in `FILE` is replaced. |
 | `bulwark evaluate CONFIG` | Run the experiment, append records to the log and print the table. |
 | `bulwark report [LOG] [--out FILE]` | Render the seed-aggregated table. |
 
@@ -307,8 +308,10 @@ are fixed here, before any defense is compared, and must not be tuned on test da
 
 - **Splits** are a pure function of `(split_seed, path)`; the manifest hash is printed by
   `bulwark splits` and should be recorded in the lab notes.
-- **Seeds**: each seed re-runs model building, random starts, DI draws and processing noise.
-  Per-image processing seeds are `derive_seed(seed, chain, index)`.
+- **Seeds**: each seed trains its own head (`{seed}` in checkpoint paths) and re-runs random
+  starts, DI draws, processing noise and the bootstrap. Per-image processing seeds are
+  `derive_seed(seed, chain, index)`; the attack generator is `derive_seed(seed, "attack")` and the
+  bootstrap seed `derive_seed(seed, "bootstrap", chain)`.
 - **Stamps**: every `RunRecord` carries the config hash, git SHA and dirty flag, and the versions
   of torch, numpy, pillow, scikit-learn, open-clip-torch and timm. A dirty tree is recorded, not
   refused, so pilots stay cheap; the report should only use clean-tree rows.

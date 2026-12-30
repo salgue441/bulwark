@@ -84,7 +84,10 @@ class PGD:
     def _start(self, x: torch.Tensor) -> torch.Tensor:
         if not self.random_start:
             return x.clone()
-        noise = torch.rand(x.shape, generator=self.generator, dtype=x.dtype, device=x.device)
+        # Draw where the generator lives, then move: a CPU generator cannot fill a CUDA tensor.
+        device = self.generator.device if self.generator is not None else x.device
+        noise = torch.rand(x.shape, generator=self.generator, dtype=x.dtype, device=device)
+        noise = noise.to(x.device)
         return project_linf(x + (2.0 * noise - 1.0) * self.epsilon, x, self.epsilon)
 
     def _gradient(self, x_adv: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:

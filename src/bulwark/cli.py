@@ -4,6 +4,8 @@ This is the only module that writes to the terminal. Every command is a thin edg
 library: it loads configuration, calls into the package and reports the outcome.
 """
 
+import io
+import sys
 from collections import Counter
 from pathlib import Path
 from typing import Annotated
@@ -22,7 +24,7 @@ from bulwark.data.manifest import (
     write_manifest,
 )
 from bulwark.data.synthetic import make_synthetic_dataset
-from bulwark.evaluate import load_split, run_experiment
+from bulwark.evaluate import SEED_PLACEHOLDER, load_split, run_experiment
 from bulwark.models.registry import build_detector, save_head
 from bulwark.results import append_record, read_records, render_markdown, summarize_runs
 from bulwark.seeding import seed_everything
@@ -34,6 +36,15 @@ app = typer.Typer(
 """The typer application behind the ``bulwark`` console script."""
 
 _LABELS = {"real": 0, "fake": 1}
+
+
+@app.callback()
+def _utf8_output() -> None:
+    """Write UTF-8 to stdout whatever the platform's default encoding."""
+    # Report tables contain "±", which Windows consoles and pipes mangle under a legacy code page.
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(encoding="utf-8")
+
 
 ConfigArg = Annotated[Path, typer.Argument(help="Experiment YAML file.")]
 
@@ -55,7 +66,7 @@ def _load(path: Path) -> ExperimentConfig:
 @app.command()
 def synth(
     out: Annotated[Path, typer.Argument(help="Directory to write the dataset into.")],
-    per_class: Annotated[int, typer.Option(help="Images per class.")] = 64,
+    per_class: Annotated[int, typer.Option(help="Images per class.")] = 200,
     size: Annotated[int, typer.Option(help="Image side in pixels.")] = 64,
     seed: Annotated[int, typer.Option(help="Generation seed.")] = 0,
 ) -> None:
@@ -110,10 +121,13 @@ def hash_config(config_path: ConfigArg) -> None:
 def train(
     config_path: ConfigArg,
     seed: Annotated[int, typer.Option(help="Training seed.")],
-    out: Annotated[Path, typer.Option(help="Where to save the trained head.")],
+    out: Annotated[
+        Path, typer.Option(help="Where to save the trained head; {seed} is replaced by the seed.")
+    ],
 ) -> None:
     """Train the detector head (augmented when defense.kind is augment) and save it."""
     config = _load(config_path)
+    out = Path(str(out).replace(SEED_PLACEHOLDER, str(seed)))
     result = _train(config, seed, out)
     typer.echo(
         f"best epoch {result.best_epoch} with validation AUROC {result.best_val_auroc:.3f}; "

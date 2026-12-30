@@ -1,6 +1,6 @@
 # Phase 4 (H2): degradation-augmented training of the UnivFD head.
-#   bulwark train configs/defense-augment.yaml --seed 0 --out runs/augment/head-s0.pt
-# then evaluate with the trained head (one checkpoint per seed).
+#   bulwark train configs/defense-augment.yaml --seed 0 --out runs/augment/head-s{seed}.pt
+# for seeds 0, 1 and 2, then evaluate: {seed} picks each seed's head.
 name: defense-augment
 seeds: [0, 1, 2]
 device: cuda
@@ -9,7 +9,7 @@ data:
   canvas: 256
 detector:
   name: univfd
-  checkpoint: runs/augment/head-s0.pt
+  checkpoint: runs/augment/head-s{seed}.pt
 defense:
   kind: augment
   augment:

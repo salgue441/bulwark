@@ -128,9 +128,17 @@ def save_head(detector: Detector, path: Path) -> None:
     torch.save(state, path)
 
 
+TINY_BACKBONE_SEED = 0
+"""Fixed initialisation seed of the ``tiny`` backbone."""
+
+
 @register_detector("tiny")
 def _build_tiny(config: DetectorConfig) -> Detector:
-    return Detector(TinyBackbone())
+    # The tiny backbone stands in for pretrained weights, so it must not depend on the global
+    # seed: a head trained under one seed has to stay valid under every other.
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(TINY_BACKBONE_SEED)
+        return Detector(TinyBackbone())
 
 
 @register_detector("univfd")

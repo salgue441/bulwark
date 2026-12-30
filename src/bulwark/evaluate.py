@@ -83,6 +83,28 @@ class _SeedModels:
 type _ChainScores = dict[str, tuple[list[npt.NDArray[np.float64]], list[npt.NDArray[np.int_]]]]
 
 
+SEED_PLACEHOLDER = "{seed}"
+"""Written in a checkpoint path, replaced by the seed being evaluated."""
+
+
+def for_seed(detector: DetectorConfig, seed: int) -> DetectorConfig:
+    """Resolve the seed placeholder in a detector's checkpoint path.
+
+    Each seed trains its own head, so ``runs/augment/head-s{seed}.pt`` names one file per seed.
+
+    Args:
+        detector: A detector configuration, possibly with a placeholder in ``checkpoint``.
+        seed: The seed to substitute.
+
+    Returns:
+        The configuration with the placeholder replaced; unchanged when there is none.
+    """
+    if detector.checkpoint is None or SEED_PLACEHOLDER not in str(detector.checkpoint):
+        return detector
+    resolved = str(detector.checkpoint).replace(SEED_PLACEHOLDER, str(seed))
+    return detector.model_copy(update={"checkpoint": Path(resolved)})
+
+
 def run_experiment(
     config: ExperimentConfig, *, build: DetectorBuilder = build_detector
 ) -> list[RunRecord]:
@@ -136,9 +158,9 @@ def _score_seed(
 
 def _build_models(config: ExperimentConfig, seed: int, build: DetectorBuilder) -> _SeedModels:
     device = torch.device(config.device)
-    detector = _prepare(build(config.detector), device)
+    detector = _prepare(build(for_seed(config.detector, seed)), device)
     defended = _prepare(apply_defense(detector, config.defense, seed), device)
-    attacked = _attacked_models(config, detector, defended, build)
+    attacked = _attacked_models(config, seed, detector, defended, build)
     # The attack draws on the CPU, like DiverseInput's own draws.
     generator = torch.Generator().manual_seed(derive_seed(seed, "attack"))
     attack = build_attack(config.attack, [_prepare(m, device) for m in attacked], generator)
@@ -146,10 +168,14 @@ def _build_models(config: ExperimentConfig, seed: int, build: DetectorBuilder) -
 
 
 def _attacked_models(
-    config: ExperimentConfig, detector: nn.Module, defended: nn.Module, build: DetectorBuilder
+    config: ExperimentConfig,
+    seed: int,
+    detector: nn.Module,
+    defended: nn.Module,
+    build: DetectorBuilder,
 ) -> list[nn.Module]:
     if config.attack.surrogates:
-        return [build(surrogate) for surrogate in config.attack.surrogates]
+        return [build(for_seed(surrogate, seed)) for surrogate in config.attack.surrogates]
     # Without surrogates the attacker is white-box on the target; only an adaptive attacker
     # also differentiates through the defense.
     return [defended if config.attack.adaptive else detector]

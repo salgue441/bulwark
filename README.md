@@ -91,13 +91,30 @@ uv sync --extra cpu            # or --extra cu128 for a CUDA 12.8 build of torch
 
 # End-to-end smoke run on a synthetic dataset (CPU, seconds)
 uv run bulwark synth data/synthetic
-uv run bulwark train configs/smoke.yaml --seed 0 --out runs/smoke/head.pt
-uv run bulwark evaluate configs/smoke.yaml
+for seed in 0 1 2; do
+  uv run bulwark train configs/smoke.yaml --seed $seed --out "runs/smoke/head-s{seed}.pt"
+done
+uv run bulwark evaluate configs/smoke-clean.yaml   # no attack
+uv run bulwark evaluate configs/smoke.yaml         # white-box PGD, ε = 8/255
 uv run bulwark report results/smoke.jsonl
 ```
 
-`report` prints a table like the one the study will publish, with each metric as `mean ± std`
-over seeds for every detector × defense × attack × processing cell.
+`report` aggregates the three seeds into the same kind of table the study will publish. On a
+laptop CPU the whole run takes about two minutes and prints something like:
+
+| experiment | attack | processing | seeds | auroc |
+| --- | --- | --- | --- | --- |
+| smoke-clean | none | clean | 3 | 0.741 ± 0.004 |
+| smoke-clean | none | heavy | 3 | 0.516 ± 0.001 |
+| smoke | pgd | clean | 3 | 0.279 ± 0.002 |
+| smoke | pgd | heavy | 3 | 0.494 ± 0.007 |
+
+These numbers come from a toy detector on synthetic images and only show that every stage is
+wired up: heavy processing erases the high-frequency cue the toy detector relies on, and PGD drives
+it below chance. They say nothing about real detectors.
+
+`{seed}` in a checkpoint path is replaced by the seed, so each seed evaluates the head trained
+under that seed.
 
 ## Running the study
 
@@ -135,7 +152,7 @@ uv sync --extra cu128 --extra models      # open_clip + timm for the real detect
 | `bulwark manifest DIR --out FILE --label real\|fake --source NAME` | Index a directory of images |
 | `bulwark splits CONFIG` | Show split sizes per generator and the manifest hash |
 | `bulwark hash CONFIG` | Print the config hash stamped on results |
-| `bulwark train CONFIG --seed K --out FILE` | Train a detector head (augmented when the config says so) |
+| `bulwark train CONFIG --seed K --out FILE` | Train a detector head (augmented when the config says so); `{seed}` in `FILE` is replaced |
 | `bulwark evaluate CONFIG` | Run the protocol and append stamped rows to the log |
 | `bulwark report [LOG]` | Aggregate seeds into a Markdown table |
 

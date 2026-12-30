@@ -13,6 +13,8 @@ from bulwark.config import (
 )
 from bulwark.data.manifest import assign_splits, read_manifest
 from bulwark.evaluate import load_split, run_experiment
+from bulwark.models.base import Detector
+from bulwark.models.registry import build_detector
 from bulwark.results import RunRecord
 
 PGD = AttackConfig(kind="pgd", steps=2, adaptive=False)
@@ -166,3 +168,23 @@ def test_run_experiment_with_diverse_input_attack(base_config: ExperimentConfig)
     records = run_experiment(config)
 
     _assert_stamped(records, config)
+
+
+def test_seed_placeholder_in_checkpoints_selects_one_checkpoint_per_seed(base_config, tmp_path):
+    target = base_config.detector.model_copy(update={"checkpoint": tmp_path / "head-s{seed}.pt"})
+    surrogate = DetectorConfig(name="tiny", input_size=24, checkpoint=tmp_path / "sur-{seed}.pt")
+    attack = PGD.model_copy(update={"surrogates": [surrogate]})
+    config = base_config.model_copy(update={"detector": target, "attack": attack})
+    # The checkpoint files do not exist; the spy records the request and builds without them.
+    calls: list[DetectorConfig] = []
+
+    def spy(detector_config: DetectorConfig) -> Detector:
+        calls.append(detector_config)
+        return build_detector(detector_config.model_copy(update={"checkpoint": None}))
+
+    run_experiment(config, build=spy)
+    checkpoints = {call.checkpoint.name for call in calls if call.checkpoint is not None}
+    expected = {f"head-s{seed}.pt" for seed in config.seeds} | {
+        f"sur-{seed}.pt" for seed in config.seeds
+    }
+    assert checkpoints == expected
