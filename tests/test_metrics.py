@@ -184,6 +184,7 @@ def test_metric_summary_as_dict_flattens_to_floats() -> None:
         "auroc_high",
         "tpr_at_fpr",
         "target_fpr",
+        "accuracy",
         "n_real",
         "n_fake",
     }
@@ -191,6 +192,39 @@ def test_metric_summary_as_dict_flattens_to_floats() -> None:
     assert all(isinstance(value, float) for value in flat.values())
     assert flat["n_real"] == 30.0
     assert flat["n_fake"] == 20.0
+
+
+def test_summarize_accuracy_predicts_generated_only_for_logit_strictly_above_zero() -> None:
+    # Real: -1.0 right, 0.0 right (a zero logit is not "generated"), 0.5 wrong.
+    # Generated: 2.0 right, 0.0 wrong, -0.3 wrong, 0.1 right.  4 of 7 correct.
+    scores = np.array([-1.0, 0.0, 0.5, 2.0, 0.0, -0.3, 0.1])
+    labels = np.array([0, 0, 0, 1, 1, 1, 1])
+
+    summary = summarize(scores, labels, target_fpr=0.05, bootstrap=0, seed=0)
+
+    assert summary.accuracy == pytest.approx(4 / 7)
+
+
+def test_summarize_accuracy_is_one_when_the_sign_separates_the_classes() -> None:
+    scores = np.array([-3.0, -0.01, 0.01, 4.0])
+    labels = np.array([0, 0, 1, 1])
+    assert summarize(scores, labels, target_fpr=0.05, bootstrap=0, seed=0).accuracy == 1.0
+
+
+def test_summarize_accuracy_ignores_ranking_and_uses_the_fixed_threshold() -> None:
+    # Perfectly ranked (AUROC 1) but every logit is positive: only the generated ones count.
+    scores = np.array([1.0, 2.0, 3.0, 4.0])
+    labels = np.array([0, 0, 1, 1])
+    summary = summarize(scores, labels, target_fpr=0.05, bootstrap=0, seed=0)
+    assert summary.auroc == 1.0
+    assert summary.accuracy == pytest.approx(0.5)
+
+
+def test_metric_summary_as_dict_carries_accuracy() -> None:
+    scores = np.array([-1.0, 0.0, 0.5, 2.0, 0.0, -0.3, 0.1])
+    labels = np.array([0, 0, 0, 1, 1, 1, 1])
+    flat = summarize(scores, labels, target_fpr=0.05, bootstrap=0, seed=0).as_dict()
+    assert flat["accuracy"] == pytest.approx(4 / 7)
 
 
 # --- mean_std and clean_cost ------------------------------------------------------------------

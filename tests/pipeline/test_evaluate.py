@@ -1,8 +1,10 @@
+import shutil
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from bulwark import evaluate as evaluate_module
 from bulwark.config import (
     AttackConfig,
     DataConfig,
@@ -13,6 +15,7 @@ from bulwark.config import (
     SplitFractions,
     config_hash,
 )
+from bulwark.data import dataset as dataset_module
 from bulwark.data.manifest import ManifestRow, assign_splits, read_manifest, write_manifest
 from bulwark.evaluate import load_split, run_experiment
 from bulwark.models.base import Detector
@@ -310,3 +313,205 @@ def test_seed_placeholder_in_checkpoints_selects_one_checkpoint_per_seed(base_co
         f"sur-{seed}.pt" for seed in config.seeds
     }
     assert checkpoints == expected
+
+
+# --- attack.targets ---------------------------------------------------------------------------
+
+
+class _RecordingAttack:
+    """Wraps the real attack and records the labels of every image it is asked to perturb."""
+
+    def __init__(self, inner: Any, log: list[int]) -> None:
+        self.inner = inner
+        self.log = log
+
+    def __call__(self, images: Any, labels: Any, /) -> Any:
+        self.log.extend(int(label) for label in labels)
+        return self.inner(images, labels)
+
+
+def _record_attacked_labels(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    log: list[int] = []
+    real_build_attack = evaluate_module.build_attack
+
+    def build_attack(*args: Any, **kwargs: Any) -> _RecordingAttack:
+        return _RecordingAttack(real_build_attack(*args, **kwargs), log)
+
+    monkeypatch.setattr(evaluate_module, "build_attack", build_attack)
+    return log
+
+
+def _test_labels(config: ExperimentConfig) -> list[int]:
+    rows, _ = load_split(config.data, "test")
+    return sorted(row.label for row in rows)
+
+
+def test_run_experiment_targets_all_attacks_real_images_too(
+    base_config: ExperimentConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attack = AttackConfig(kind="pgd", steps=2, targets="all")
+    config = _with(base_config, seeds=[0], attack=attack)
+    attacked = _record_attacked_labels(monkeypatch)
+
+    run_experiment(config)
+
+    assert sorted(attacked) == _test_labels(config)
+    assert 0 in attacked
+
+
+def test_run_experiment_targets_generated_leaves_real_images_untouched(
+    base_config: ExperimentConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attack = AttackConfig(kind="pgd", steps=2, targets="generated")
+    config = _with(base_config, seeds=[0], attack=attack)
+    attacked = _record_attacked_labels(monkeypatch)
+
+    run_experiment(config)
+
+    assert attacked
+    assert set(attacked) == {1}
+    assert len(attacked) == _test_labels(config).count(1)
+
+
+# --- data.canvas_mode -------------------------------------------------------------------------
+
+
+def test_run_experiment_resize_crop_loads_canvases_with_resize_side(
+    base_config: ExperimentConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = DataConfig(
+        **{**base_config.data.model_dump(), "canvas_mode": "resize_crop", "resize_side": 40}
+    )
+    config = _with(base_config, seeds=[0], data=data)
+    resize_sides: list[int | None] = []
+    real_load_canvas = dataset_module.load_canvas
+
+    def load_canvas(*args: Any, **kwargs: Any) -> Any:
+        resize_sides.append(kwargs.get("resize_side"))
+        return real_load_canvas(*args, **kwargs)
+
+    monkeypatch.setattr(dataset_module, "load_canvas", load_canvas)
+
+    run_experiment(config)
+
+    assert resize_sides
+    assert set(resize_sides) == {40}
+
+
+def test_run_experiment_crop_mode_loads_canvases_without_resize_side(
+    base_config: ExperimentConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _with(base_config, seeds=[0])
+    resize_sides: list[int | None] = []
+    real_load_canvas = dataset_module.load_canvas
+
+    def load_canvas(*args: Any, **kwargs: Any) -> Any:
+        resize_sides.append(kwargs.get("resize_side"))
+        return real_load_canvas(*args, **kwargs)
+
+    monkeypatch.setattr(dataset_module, "load_canvas", load_canvas)
+
+    run_experiment(config)
+
+    assert resize_sides
+    assert set(resize_sides) == {None}
+
+
+# --- evaluation.per_generator -----------------------------------------------------------------
+
+TWO_GENERATORS = ("gen_a", "gen_b")
+
+
+@pytest.fixture
+def two_generator_manifest(synthetic_manifest: Path, tmp_path: Path) -> Path:
+    """The synthetic images copied under tmp_path, generated ones split across two generators."""
+    root = tmp_path / "two-generators"
+    rows = []
+    fake_index = 0
+    for row in read_manifest(synthetic_manifest):
+        target = root / row.path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(synthetic_manifest.parent / row.path, target)
+        if row.label == 1:
+            generator = TWO_GENERATORS[fake_index % 2]
+            fake_index += 1
+            rows.append(ManifestRow(row.path, 1, row.source, generator))
+        else:
+            rows.append(row)
+    manifest = root / "manifest.csv"
+    write_manifest(rows, manifest)
+    return manifest
+
+
+@pytest.fixture
+def two_generator_config(
+    base_config: ExperimentConfig, two_generator_manifest: Path
+) -> ExperimentConfig:
+    data = DataConfig(
+        manifest=two_generator_manifest, canvas=base_config.data.canvas, splits=ALL_TEST
+    )
+    return _with(base_config, seeds=[0, 1], data=data)
+
+
+def _per_generator(config: ExperimentConfig) -> ExperimentConfig:
+    evaluation = config.evaluation.model_copy(update={"per_generator": True})
+    return _with(config, evaluation=evaluation)
+
+
+def test_run_experiment_without_per_generator_yields_only_pooled_records(
+    two_generator_config: ExperimentConfig,
+) -> None:
+    records = run_experiment(two_generator_config)
+
+    _assert_stamped(records, two_generator_config)
+    assert {record.generator for record in records} == {"all"}
+
+
+def test_run_experiment_per_generator_adds_one_record_per_generator(
+    two_generator_config: ExperimentConfig,
+) -> None:
+    config = _per_generator(two_generator_config)
+
+    records = run_experiment(config)
+
+    keys = sorted((r.seed, r.processing, r.generator) for r in records)
+    expected = sorted(
+        (seed, chain, generator)
+        for seed in config.seeds
+        for chain in config.processing
+        for generator in ("all", *TWO_GENERATORS)
+    )
+    assert keys == expected
+
+
+def test_run_experiment_per_generator_scores_each_generator_against_every_real_image(
+    two_generator_config: ExperimentConfig,
+) -> None:
+    config = _per_generator(two_generator_config)
+    rows, _ = load_split(config.data, "test")
+    n_real = sum(row.label == 0 for row in rows)
+    n_fake = {g: sum(row.generator == g for row in rows if row.label == 1) for g in TWO_GENERATORS}
+
+    records = run_experiment(config)
+
+    for record in records:
+        assert record.metrics["n_real"] == n_real
+        if record.generator == "all":
+            assert record.metrics["n_fake"] == sum(n_fake.values())
+        else:
+            assert record.metrics["n_fake"] == n_fake[record.generator]
+    assert all(count > 0 for count in n_fake.values())
+
+
+def test_run_experiment_per_generator_keeps_the_pooled_records_unchanged(
+    two_generator_config: ExperimentConfig,
+) -> None:
+    pooled_only = run_experiment(two_generator_config)
+    with_generators = run_experiment(_per_generator(two_generator_config))
+    pooled = [r for r in with_generators if r.generator == "all"]
+
+    for seed, chain in _expected_keys(two_generator_config):
+        for name in ("auroc", "tpr_at_fpr", "n_real", "n_fake"):
+            assert _metric(pooled, seed, chain, name) == pytest.approx(
+                _metric(pooled_only, seed, chain, name)
+            )

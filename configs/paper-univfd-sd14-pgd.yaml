@@ -1,0 +1,40 @@
+# Phase 2 reproduction of Mavali et al. (DIMVA 2026), UnivFD trained on SD 1.4 (ojha_sd14),
+# synthbuster_500, white-box PGD, eps 8/255, alpha 2/255, 10 steps, real and generated images attacked.
+# This follows the PAPER's protocol, not bulwark's defaults: 256x256 squash then 224 centre crop,
+# both classes attacked, every image evaluated, per-generator AUROC against all real images,
+# TPR at 5% FPR. Checkpoint: ojha-sd14.pth from the authors' artifacts (SHA-256 checked).
+# "degraded" is the paper's --preprocessing chain (JPEG 20, noise 0.1, blur 1.0, half size);
+# bulwark applies it on the 224 canvas, the paper before its resize/crop, so expect small gaps.
+name: paper-univfd-sd14-pgd
+seeds: [0, 1, 2]
+device: cuda
+data:
+  manifest: data/synthbuster_500/manifest.csv
+  canvas: 224
+  canvas_mode: resize_crop
+  resize_side: 256
+  splits: {train: 0.0, val: 0.0, test: 1.0}
+detector:
+  name: univfd
+  pretrained: false
+  checkpoint: weights/aigi-break/ojha-sd14.pth
+attack:
+  kind: pgd
+  epsilon: 8/255
+  step_size: 2/255
+  steps: 10
+  random_start: true
+  targets: all
+processing:
+  clean: []
+  degraded:
+    - {op: jpeg, quality: 20}
+    - {op: noise, std: 0.1}
+    - {op: blur, sigma: 1.0}
+    - {op: resize, scale: 0.5}
+evaluation:
+  target_fpr: 0.05
+  bootstrap: 1000
+  batch_size: 4
+  per_generator: true
+results_log: results/paper-repro.jsonl

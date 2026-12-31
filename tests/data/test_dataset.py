@@ -112,3 +112,87 @@ def test_image_dataset_loads_canvas_relative_to_root(
 ) -> None:
     image, _, _ = ImageDataset(dataset_rows, tmp_path, 16)[1]
     assert torch.equal(image, load_canvas(tmp_path / "fake" / "b.png", 16))
+
+
+# --- load_canvas with resize_side (UnivFD's evaluation transform) ------------------------------
+
+
+def _write_horizontal_gradient(path: Path, width: int, height: int) -> Path:
+    # Red rises by 3 per column, so any column's colour names the source x it came from.
+    pixels = np.zeros((height, width, 3), np.uint8)
+    pixels[..., 0] = (3 * np.arange(width, dtype=np.int64)).astype(np.uint8)[None, :]
+    pixels[..., 1] = 100
+    pixels[..., 2] = 40
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(pixels, "RGB").save(path, format="PNG")
+    return path
+
+
+def test_load_canvas_with_resize_side_returns_canvas_shape(write_png: PngWriter) -> None:
+    canvas = load_canvas(write_png("wide.png", (80, 20), seed=1), 20, resize_side=40)
+    assert canvas.shape == (3, 20, 20)
+    assert canvas.dtype == torch.float32
+
+
+def test_load_canvas_with_resize_side_squashes_then_crops_the_middle(tmp_path: Path) -> None:
+    # 80 x 20 squashed to 40 x 40 (aspect not kept), then the centre 20 x 20 crop covers the
+    # middle 20/40 of the source width: source x in [20, 60), two source columns per output one.
+    path = _write_horizontal_gradient(tmp_path / "gradient.png", 80, 20)
+
+    pixels = as_uint8_hwc(load_canvas(path, 20, resize_side=40)).astype(np.float64)
+
+    # Output column j samples the source centre x = 2 * (10 + j) + 0.5; the gradient is linear,
+    # so bilinear resampling reproduces 3 * x there.
+    expected_red = 3.0 * (2.0 * (10 + np.arange(20)) + 0.5)
+    assert np.allclose(pixels[..., 0], expected_red[None, :], atol=1.5)
+    assert np.allclose(pixels[..., 1], 100, atol=1.0)
+    assert np.allclose(pixels[..., 2], 40, atol=1.0)
+
+
+def test_load_canvas_with_resize_side_centre_column_matches_source_centre(tmp_path: Path) -> None:
+    path = _write_horizontal_gradient(tmp_path / "gradient.png", 80, 20)
+    source = source_pixels(path).astype(np.float64)
+
+    pixels = as_uint8_hwc(load_canvas(path, 20, resize_side=40)).astype(np.float64)
+
+    centre_source = source[:, 39:41, 0].mean()
+    centre_canvas = pixels[:, 9:11, 0].mean()
+    assert centre_canvas == pytest.approx(centre_source, abs=1.5)
+
+
+def test_load_canvas_with_resize_side_matches_pil_resize_then_centre_crop(
+    write_png: PngWriter,
+) -> None:
+    path = write_png("wide.png", (60, 36), seed=9)
+    with Image.open(path) as image:
+        resized = image.convert("RGB").resize((32, 32), Image.Resampling.BILINEAR)
+    expected = np.asarray(resized.crop((8, 8, 24, 24)), np.float64)
+
+    pixels = as_uint8_hwc(load_canvas(path, 16, resize_side=32)).astype(np.float64)
+
+    # Antialiased bilinear in torch and in PIL agree to within a few grey levels.
+    assert np.abs(pixels - expected).mean() < 2.0
+    assert np.abs(pixels - expected).max() <= 16.0
+
+
+def test_load_canvas_without_resize_side_is_the_native_centre_crop(write_png: PngWriter) -> None:
+    path = write_png("a.png", (40, 30), seed=3)
+    assert torch.equal(load_canvas(path, 16, resize_side=None), load_canvas(path, 16))
+    assert np.array_equal(
+        as_uint8_hwc(load_canvas(path, 16, resize_side=None)), source_pixels(path)[7:23, 12:28]
+    )
+
+
+def test_load_canvas_with_resize_side_differs_from_native_crop(write_png: PngWriter) -> None:
+    path = write_png("a.png", (40, 30), seed=3)
+    assert not torch.equal(load_canvas(path, 16, resize_side=24), load_canvas(path, 16))
+
+
+def test_image_dataset_passes_resize_side_to_load_canvas(
+    dataset_rows: list[ManifestRow], tmp_path: Path
+) -> None:
+    dataset = ImageDataset(dataset_rows, tmp_path, 16, resize_side=20)
+    image, _, _ = dataset[1]
+    expected = load_canvas(tmp_path / "fake" / "b.png", 16, resize_side=20)
+    assert torch.equal(image, expected)
+    assert not torch.equal(image, load_canvas(tmp_path / "fake" / "b.png", 16))

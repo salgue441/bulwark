@@ -215,6 +215,42 @@ def test_data_config_coerces_manifest_to_path() -> None:
     assert isinstance(DataConfig.model_validate({"manifest": "m.csv"}).manifest, Path)
 
 
+def test_data_config_canvas_mode_defaults_to_native_crop_with_resize_side_256() -> None:
+    data = DataConfig(manifest=Path("m.csv"))
+    assert data.canvas_mode == "crop"
+    assert data.resize_side == 256
+
+
+@pytest.mark.parametrize("mode", ["crop", "resize_crop"])
+def test_data_config_accepts_known_canvas_modes(mode: str) -> None:
+    assert DataConfig.model_validate({"manifest": "m.csv", "canvas_mode": mode}).canvas_mode == mode
+
+
+def test_data_config_rejects_unknown_canvas_mode() -> None:
+    with pytest.raises(ValidationError):
+        DataConfig.model_validate({"manifest": "m.csv", "canvas_mode": "pad"})
+
+
+def test_data_config_resize_crop_rejects_resize_side_below_canvas() -> None:
+    with pytest.raises(ValidationError):
+        DataConfig.model_validate(
+            {"manifest": "m.csv", "canvas": 224, "canvas_mode": "resize_crop", "resize_side": 200}
+        )
+
+
+@pytest.mark.parametrize("resize_side", [224, 256])
+def test_data_config_resize_crop_accepts_resize_side_at_least_canvas(resize_side: int) -> None:
+    data = DataConfig.model_validate(
+        {
+            "manifest": "m.csv",
+            "canvas": 224,
+            "canvas_mode": "resize_crop",
+            "resize_side": resize_side,
+        }
+    )
+    assert data.resize_side == resize_side
+
+
 # --- DetectorConfig, AugmentConfig, DefenseConfig ---------------------------------------------
 
 
@@ -375,6 +411,26 @@ def test_eval_config_defaults() -> None:
     assert evaluation.target_fpr == 0.01
     assert evaluation.bootstrap == 1000
     assert evaluation.batch_size == 16
+
+
+def test_eval_config_per_generator_defaults_to_off() -> None:
+    assert EvalConfig().per_generator is False
+    assert EvalConfig(per_generator=True).per_generator is True
+
+
+def test_attack_config_targets_defaults_to_generated() -> None:
+    assert AttackConfig().targets == "generated"
+
+
+@pytest.mark.parametrize("targets", ["generated", "all"])
+def test_attack_config_accepts_known_targets(targets: str) -> None:
+    assert AttackConfig.model_validate({"targets": targets}).targets == targets
+
+
+@pytest.mark.parametrize("targets", ["real", "none", ""])
+def test_attack_config_rejects_unknown_targets(targets: str) -> None:
+    with pytest.raises(ValidationError):
+        AttackConfig.model_validate({"targets": targets})
 
 
 def test_train_config_defaults() -> None:

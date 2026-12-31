@@ -169,6 +169,30 @@ def test_summarize_runs_separates_cells_that_differ_in_a_grouping_field(
     assert len(summarize_runs([base, other])) == 2
 
 
+def test_run_record_generator_defaults_to_all() -> None:
+    assert make_record().generator == "all"
+
+
+def test_run_record_generator_round_trips_through_jsonl(tmp_path: Path) -> None:
+    path = tmp_path / "log.jsonl"
+    record = RunRecord.model_validate({**make_record().model_dump(), "generator": "gen_a"})
+    append_record(path, record)
+    assert read_records(path) == [record]
+    assert read_records(path)[0].generator == "gen_a"
+
+
+def test_summarize_runs_separates_cells_that_differ_only_in_generator() -> None:
+    pooled = make_record(seed=0)
+    per_generator = RunRecord.model_validate(
+        {**pooled.model_dump(), "run_id": "per-generator", "generator": "gen_a"}
+    )
+
+    rows = summarize_runs([pooled, per_generator])
+
+    assert len(rows) == 2
+    assert all(row.n_seeds == 1 for row in rows)
+
+
 def test_summarize_runs_separates_cells_that_differ_only_in_config_hash() -> None:
     base = make_record(seed=0)
     other = base.model_copy(update={"config_hash": "fedcba987654", "run_id": "other"})

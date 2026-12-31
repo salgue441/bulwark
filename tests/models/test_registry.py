@@ -300,3 +300,81 @@ def test_load_checkpoint_reads_safetensors_head_files(make_tiny_detector, images
     load_checkpoint(target, path)
 
     assert torch.equal(target.head.weight, source.head.weight)
+
+
+# --- Mavali et al. training checkpoint --------------------------------------------------------
+
+CLIP_FEATURES = 8
+
+
+class _TinyVisual(torch.nn.Module):
+    """A size-agnostic stand-in for CLIP's image tower: a conv, global pooling and a projection."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.conv = torch.nn.Conv2d(3, 4, kernel_size=3, padding=1)
+        self.proj = torch.nn.Linear(4, CLIP_FEATURES)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.proj(self.conv(x).mean(dim=(2, 3)))
+
+
+def _clip_detector(seed: int) -> Detector:
+    with torch.random.fork_rng():
+        torch.manual_seed(seed)
+        detector = Detector(ClipBackbone(_TinyVisual(), CLIP_FEATURES, input_size=32))
+    return detector.eval()
+
+
+def _as_mavali_checkpoint(detector: Detector) -> dict[str, object]:
+    """Wrap a detector as Mavali et al. ship UnivFD: a training checkpoint with a text tower."""
+    model = {
+        f"model.visual.{key}": value.clone()
+        for key, value in detector.backbone.visual.state_dict().items()
+    }
+    # CLIP's text tower and temperature live beside the image tower and must be ignored.
+    model["model.transformer.resblocks.0.attn.in_proj_weight"] = torch.ones(12, 4)
+    model["model.token_embedding.weight"] = torch.ones(5, 4)
+    model["model.logit_scale"] = torch.tensor(4.6)
+    model["fc.weight"] = detector.head.weight.detach().clone()
+    model["fc.bias"] = detector.head.bias.detach().clone()
+    optimizer = {
+        "state": {0: {"step": torch.tensor(7.0), "exp_avg": torch.zeros(3)}},
+        "param_groups": [{"lr": 1e-4, "betas": (0.9, 0.999), "params": [0]}],
+    }
+    return {"model": model, "optimizer": optimizer, "total_steps": 7}
+
+
+def test_load_checkpoint_accepts_the_mavali_training_checkpoint(images, tmp_path):
+    source = _clip_detector(seed=1)
+    target = _clip_detector(seed=2)
+    path = tmp_path / "model_epoch_best.pth"
+    torch.save(_as_mavali_checkpoint(source), path)
+    with torch.no_grad():
+        assert not torch.allclose(target(images), source(images))
+
+    load_checkpoint(target, path)
+
+    with torch.no_grad():
+        torch.testing.assert_close(target(images), source(images))
+    _assert_same_head(target, source)
+
+
+def test_load_checkpoint_mavali_layout_loads_the_image_tower_weights(tmp_path):
+    source = _clip_detector(seed=3)
+    target = _clip_detector(seed=4)
+    path = tmp_path / "model.pth"
+    torch.save(_as_mavali_checkpoint(source), path)
+
+    load_checkpoint(target, path)
+
+    for key, value in source.backbone.visual.state_dict().items():
+        torch.testing.assert_close(target.backbone.visual.state_dict()[key], value)
+
+
+def test_load_checkpoint_rejects_a_training_checkpoint_whose_keys_match_nothing(tmp_path):
+    path = tmp_path / "model.pth"
+    torch.save({"model": {"encoder.layer.weight": torch.zeros(3)}, "total_steps": 1}, path)
+
+    with pytest.raises(ValueError):
+        load_checkpoint(_clip_detector(seed=0), path)
