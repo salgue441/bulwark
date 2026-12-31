@@ -16,7 +16,7 @@ import torch
 from torch import nn
 
 from bulwark.attacks import Attack, build_attack
-from bulwark.config import DataConfig, DetectorConfig, ExperimentConfig, config_hash
+from bulwark.config import AttackConfig, DataConfig, DetectorConfig, ExperimentConfig, config_hash
 from bulwark.data.manifest import ManifestRow, assign_splits, read_manifest
 from bulwark.defenses import apply_defense
 from bulwark.metrics import MetricSummary, summarize
@@ -32,6 +32,9 @@ type DetectorBuilder = Callable[[DetectorConfig], Detector]
 
 EVALUATED_SPLIT = "test"
 """The only split the protocol evaluates on."""
+
+POOLED_GENERATOR = "all"
+"""Generator name of the record that pools every generator's images."""
 
 
 def load_split(data_config: DataConfig, split: str) -> tuple[list[ManifestRow], Path]:
@@ -100,6 +103,8 @@ class _SeedModels:
 
 type _ChainScores = dict[str, tuple[list[npt.NDArray[np.float64]], list[npt.NDArray[np.int_]]]]
 
+type _GeneratorMasks = dict[str, npt.NDArray[np.bool_]]
+
 
 SEED_PLACEHOLDER = "{seed}"
 """Written in a checkpoint path, replaced by the seed being evaluated."""
@@ -133,22 +138,49 @@ def run_experiment(
         build: Detector factory used for the target and every surrogate.
 
     Returns:
-        One stamped record per ``(seed, chain)``, seeds in config order, chains in config
-        order. Nothing is written; appending to the log is the caller's job.
+        One stamped record per ``(seed, chain)`` with generator ``"all"``; with
+        ``evaluation.per_generator``, each is followed by one record per generator present among
+        the generated test images, scoring that generator's images against every real image.
+        Seeds and chains are in config order, generators sorted. Nothing is written; appending
+        to the log is the caller's job.
 
     Raises:
         ValueError: If the test split lacks one of the two classes.
     """
     rows, root = load_split(config.data, EVALUATED_SPLIT)
     stamp = _make_stamp(config, rows)
+    masks = _generator_masks(rows, per_generator=config.evaluation.per_generator)
     records: list[RunRecord] = []
     for seed in config.seeds:
         scores = _score_seed(config, rows, root, seed, build)
         for chain_name, (chain_scores, chain_labels) in scores.items():
-            bootstrap_seed = derive_seed(seed, "bootstrap", chain_name)
-            summary = _summarize(config, chain_scores, chain_labels, bootstrap_seed)
-            records.append(_record(stamp, seed, chain_name, summary))
+            all_scores, all_labels = np.concatenate(chain_scores), np.concatenate(chain_labels)
+            for generator, mask in masks.items():
+                bootstrap_seed = _bootstrap_seed(seed, chain_name, generator)
+                summary = _summarize(config, all_scores[mask], all_labels[mask], bootstrap_seed)
+                records.append(_record(stamp, seed, chain_name, generator, summary))
     return records
+
+
+def _generator_masks(rows: Sequence[ManifestRow], *, per_generator: bool) -> _GeneratorMasks:
+    # Scores come back in row order (the evaluation loader never shuffles), so a mask over the
+    # rows selects the matching scores.
+    masks: _GeneratorMasks = {POOLED_GENERATOR: np.ones(len(rows), dtype=np.bool_)}
+    if not per_generator:
+        return masks
+    real = np.array([row.label == 0 for row in rows], dtype=np.bool_)
+    for generator in sorted({row.generator for row in rows if row.label == 1}):
+        own = np.array([row.generator == generator for row in rows], dtype=np.bool_)
+        masks[generator] = real | own
+    return masks
+
+
+def _bootstrap_seed(seed: int, chain_name: str, generator: str) -> int:
+    # The pooled record keeps the seed it had before per-generator records existed, so turning
+    # them on never changes the pooled numbers.
+    if generator == POOLED_GENERATOR:
+        return derive_seed(seed, "bootstrap", chain_name)
+    return derive_seed(seed, "bootstrap", chain_name, generator)
 
 
 def _score_seed(
@@ -162,11 +194,16 @@ def _score_seed(
     models = _build_models(config, seed, build)
     device = torch.device(config.device)
     loader = make_loader(
-        rows, root, config.data.canvas, batch_size=config.evaluation.batch_size, shuffle=False
+        rows,
+        root,
+        config.data.canvas,
+        batch_size=config.evaluation.batch_size,
+        shuffle=False,
+        resize_side=config.data.crop_resize_side,
     )
     scores: _ChainScores = {name: ([], []) for name in config.processing}
     for batch in loader:
-        adversarial = _attack_generated(models.attack, batch, device)
+        adversarial = _attack_targets(models.attack, config.attack, batch, device)
         for name, (chain_scores, chain_labels) in scores.items():
             processed = _process(config, name, adversarial, batch[2], seed)
             chain_scores.append(_score(models.defended, processed.to(device)))
@@ -205,14 +242,16 @@ def _prepare[M: nn.Module](model: M, device: torch.device) -> M:
     return model
 
 
-def _attack_generated(attack: Attack, batch: Batch, device: torch.device) -> torch.Tensor:
+def _attack_targets(
+    attack: Attack, attack_config: AttackConfig, batch: Batch, device: torch.device
+) -> torch.Tensor:
     images = batch[0].to(device)
     labels = batch[1].to(device)
-    generated = labels == 1
-    if not bool(generated.any()):
+    targeted = labels == 1 if attack_config.targets == "generated" else torch.ones_like(labels) > 0
+    if not bool(targeted.any()):
         return images
     attacked = images.clone()
-    attacked[generated] = attack(images[generated], labels[generated]).detach()
+    attacked[targeted] = attack(images[targeted], labels[targeted]).detach()
     return attacked
 
 
@@ -236,13 +275,13 @@ def _score(model: nn.Module, images: torch.Tensor) -> npt.NDArray[np.float64]:
 
 def _summarize(
     config: ExperimentConfig,
-    scores: Sequence[npt.NDArray[np.float64]],
-    labels: Sequence[npt.NDArray[np.int_]],
+    scores: npt.NDArray[np.float64],
+    labels: npt.NDArray[np.int_],
     bootstrap_seed: int,
 ) -> MetricSummary:
     return summarize(
-        np.concatenate(scores),
-        np.concatenate(labels),
+        scores,
+        labels,
         target_fpr=config.evaluation.target_fpr,
         bootstrap=config.evaluation.bootstrap,
         seed=bootstrap_seed,
@@ -278,7 +317,9 @@ def _attack_name(config: ExperimentConfig) -> str:
     return f"{attack.kind}-adaptive" if attack.adaptive and attack.kind != "none" else attack.kind
 
 
-def _record(stamp: _Stamp, seed: int, chain_name: str, summary: MetricSummary) -> RunRecord:
+def _record(
+    stamp: _Stamp, seed: int, chain_name: str, generator: str, summary: MetricSummary
+) -> RunRecord:
     return RunRecord(
         run_id=uuid.uuid4().hex,
         timestamp=datetime.now(UTC).isoformat(),
@@ -288,6 +329,7 @@ def _record(stamp: _Stamp, seed: int, chain_name: str, summary: MetricSummary) -
         git_dirty=stamp.git_dirty,
         seed=seed,
         dataset=stamp.dataset,
+        generator=generator,
         detector=stamp.detector,
         defense=stamp.defense,
         attack=stamp.attack,

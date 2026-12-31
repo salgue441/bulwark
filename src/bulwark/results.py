@@ -28,6 +28,7 @@ GROUPING_FIELDS: tuple[str, ...] = (
     "experiment",
     "config_hash",
     "dataset",
+    "generator",
     "detector",
     "defense",
     "attack",
@@ -51,6 +52,8 @@ class RunRecord(BaseModel):
         git_dirty: Whether the working tree had uncommitted changes (or could not be checked).
         seed: Seed of the run.
         dataset: Dataset identifier.
+        generator: Generator whose images were scored against all real images, or ``"all"``
+            for the pooled evaluation.
         detector: Detector identifier.
         defense: Defense identifier.
         attack: Attack identifier.
@@ -69,6 +72,7 @@ class RunRecord(BaseModel):
     git_dirty: bool
     seed: int
     dataset: str
+    generator: str = "all"
     detector: str
     defense: str
     attack: str
@@ -159,6 +163,7 @@ class SummaryRow:
         experiment: Experiment name.
         config_hash: Hash of the experiment config the records ran under.
         dataset: Dataset identifier.
+        generator: Generator identifier, or ``"all"`` for the pooled evaluation.
         detector: Detector identifier.
         defense: Defense identifier.
         attack: Attack identifier.
@@ -170,6 +175,7 @@ class SummaryRow:
     experiment: str
     config_hash: str
     dataset: str
+    generator: str
     detector: str
     defense: str
     attack: str
@@ -228,15 +234,8 @@ def _summarize_group(key: tuple[str, ...], group: list[RunRecord]) -> SummaryRow
     for record in group:
         for name, value in record.metrics.items():
             values.setdefault(name, []).append(value)
-    experiment, hash_, dataset, detector, defense, attack, processing = key
     return SummaryRow(
-        experiment=experiment,
-        config_hash=hash_,
-        dataset=dataset,
-        detector=detector,
-        defense=defense,
-        attack=attack,
-        processing=processing,
+        **dict(zip(GROUPING_FIELDS, key, strict=True)),
         n_seeds=len(group),
         metrics={name: mean_std(series) for name, series in values.items()},
     )
@@ -266,9 +265,7 @@ def render_markdown(
     header = [*GROUPING_FIELDS, "seeds", *metrics]
     lines = [_table_line(header), _table_line(["---"] * len(header))]
     for row in rows:
-        labels = [row.experiment, row.config_hash, row.dataset, row.detector, row.defense]
-        labels.append(row.attack)
-        cells = [*labels, row.processing, str(row.n_seeds)]
+        cells = [*(str(getattr(row, field)) for field in GROUPING_FIELDS), str(row.n_seeds)]
         cells += [_format_stat(row.metrics.get(name)) for name in metrics]
         lines.append(_table_line(cells))
     return "\n".join(lines) + "\n"

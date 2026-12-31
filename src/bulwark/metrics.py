@@ -123,6 +123,8 @@ class MetricSummary:
         auroc_high: Upper bootstrap bound of the AUROC.
         tpr_at_fpr: TPR at ``target_fpr``.
         target_fpr: The FPR the TPR is reported at.
+        accuracy: Fraction of images classified correctly with the decision threshold at logit
+            0 (a logit strictly above 0 predicts generated).
         n_real: Number of real images.
         n_fake: Number of generated images.
     """
@@ -132,6 +134,7 @@ class MetricSummary:
     auroc_high: float
     tpr_at_fpr: float
     target_fpr: float
+    accuracy: float
     n_real: int
     n_fake: int
 
@@ -177,6 +180,7 @@ def summarize(
         auroc_high=high,
         tpr_at_fpr=tpr_at_fpr(score_array, label_array, target_fpr),
         target_fpr=target_fpr,
+        accuracy=float(np.mean((score_array > 0) == (label_array == 1))),
         n_real=int(np.sum(label_array == 0)),
         n_fake=int(np.sum(label_array == 1)),
     )

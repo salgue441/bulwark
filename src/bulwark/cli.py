@@ -149,10 +149,21 @@ def _train(config: ExperimentConfig, seed: int, out: Path) -> TrainResult:
     train_rows, root = load_split(config.data, "train")
     val_rows, _ = load_split(config.data, "val")
     canvas, batch_size = config.data.canvas, config.training.batch_size
+    # Training sees the same canvas transform as evaluation, so the head fits what it scores.
+    resize_side = config.data.crop_resize_side
     train_loader = make_loader(
-        train_rows, root, canvas, batch_size=batch_size, shuffle=True, augment=augment, seed=seed
+        train_rows,
+        root,
+        canvas,
+        batch_size=batch_size,
+        shuffle=True,
+        augment=augment,
+        seed=seed,
+        resize_side=resize_side,
     )
-    val_loader = make_loader(val_rows, root, canvas, batch_size=batch_size, shuffle=False)
+    val_loader = make_loader(
+        val_rows, root, canvas, batch_size=batch_size, shuffle=False, resize_side=resize_side
+    )
     result = train_head(
         detector,
         lambda: train_loader,

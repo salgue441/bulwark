@@ -165,6 +165,10 @@ class DataConfig(BaseModel):
     Attributes:
         manifest: Manifest CSV; image paths inside it are relative to its directory.
         canvas: Side of the square centre crop every image is loaded as.
+        canvas_mode: ``crop`` takes the centre crop at native resolution; ``resize_crop`` first
+            squashes the image to ``resize_side`` x ``resize_side`` (UnivFD's own transform).
+        resize_side: Side the image is resized to before cropping; read by ``resize_crop``
+            only, where it must be at least ``canvas``.
         splits: Split fractions.
         split_seed: Seed of the hash-based split assignment.
         max_images: Optional cap per split; see :func:`bulwark.evaluate.load_split` for how the
@@ -175,9 +179,25 @@ class DataConfig(BaseModel):
 
     manifest: ConfigPath
     canvas: int = Field(default=256, gt=0)
+    canvas_mode: Literal["crop", "resize_crop"] = "crop"
+    resize_side: int = Field(default=256, gt=0)
     splits: SplitFractions = SplitFractions(train=0.6, val=0.2, test=0.2)
     split_seed: int = 0
     max_images: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def _check_resize_side_covers_canvas(self) -> Self:
+        if self.canvas_mode == "resize_crop" and self.resize_side < self.canvas:
+            raise ValueError(
+                f"resize_side ({self.resize_side}) must be at least canvas ({self.canvas}) "
+                "with canvas_mode resize_crop"
+            )
+        return self
+
+    @property
+    def crop_resize_side(self) -> int | None:
+        """The ``resize_side`` to load canvases with: set for ``resize_crop``, else ``None``."""
+        return self.resize_side if self.canvas_mode == "resize_crop" else None
 
 
 class DetectorConfig(BaseModel):
@@ -270,6 +290,8 @@ class AttackConfig(BaseModel):
         surrogates: Detectors the attacker differentiates; empty means the target itself.
         adaptive: Attack through the defense (BPDA); rejected together with surrogates, since an
             adaptive attacker differentiates through the defended target itself.
+        targets: ``generated`` attacks generated images only; ``all`` also pushes real images
+            towards "generated", as Mavali et al. do.
     """
 
     model_config = _STRICT
@@ -284,6 +306,7 @@ class AttackConfig(BaseModel):
     di_resize_ratio: float = Field(default=1.1, gt=1.0)
     surrogates: list[DetectorConfig] = []
     adaptive: bool = False
+    targets: Literal["generated", "all"] = "generated"
 
     @model_validator(mode="after")
     def _check_adaptive_has_no_surrogates(self) -> Self:
@@ -302,6 +325,7 @@ class EvalConfig(BaseModel):
         target_fpr: False-positive rate at which the TPR is reported.
         bootstrap: Bootstrap replicates for the AUROC interval; 0 disables it.
         batch_size: Images per forward pass.
+        per_generator: Also score each generator's images against all real images.
     """
 
     model_config = _STRICT
@@ -309,6 +333,7 @@ class EvalConfig(BaseModel):
     target_fpr: float = Field(default=0.01, ge=0.0, le=1.0)
     bootstrap: int = Field(default=1000, ge=0)
     batch_size: int = Field(default=16, gt=0)
+    per_generator: bool = False
 
 
 class TrainConfig(BaseModel):

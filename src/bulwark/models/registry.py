@@ -4,7 +4,7 @@ Detectors are looked up by :attr:`DetectorConfig.name`. Adding one is a new buil
 with :func:`register_detector`; :func:`build_detector` never grows a branch.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import torch
@@ -92,16 +92,21 @@ def load_checkpoint(detector: Detector, path: Path) -> None:
     """Load weights into a detector.
 
     Accepts a head-only state dict (``weight``/``bias``, ``head.weight``/``head.bias`` or
-    ``fc.weight``/``fc.bias``), a full detector state dict (``backbone.*`` and ``head.*``), or the
-    Community Forensics release layout (``vit.*`` with the classifier at ``vit.head.*``). Files
-    ending in ``.safetensors`` are read with safetensors, anything else with ``torch.load``.
+    ``fc.weight``/``fc.bias``), a full detector state dict (``backbone.*`` and ``head.*``), the
+    Community Forensics release layout (``vit.*`` with the classifier at ``vit.head.*``), or a
+    training checkpoint as Mavali et al. ship UnivFD: a dict whose ``model`` entry is the state
+    dict, with the image tower at ``model.visual.*`` (loaded as ``backbone.visual.*``), the
+    classifier at ``fc.*`` (loaded as ``head.*``) and CLIP's text tower under the remaining
+    ``model.*`` keys (dropped); other entries such as ``optimizer`` are ignored. Files ending in
+    ``.safetensors`` are read with safetensors, anything else with ``torch.load`` restricted to
+    tensors and plain containers (``weights_only=True``), so a checkpoint cannot run code.
 
     Args:
         detector: The detector to load into, in place.
         path: A state dict saved with ``torch.save`` or safetensors.
 
     Raises:
-        ValueError: If the keys match neither layout.
+        ValueError: If the keys match no layout.
         RuntimeError: If the keys match but the tensor shapes do not.
     """
     state = _from_commfor_release(_read_state_dict(path))
@@ -131,7 +136,33 @@ def _read_state_dict(path: Path) -> dict[str, torch.Tensor]:
     if path.suffix == ".safetensors":
         return load_safetensors(str(path))
     state: dict[str, torch.Tensor] = torch.load(path, map_location="cpu", weights_only=True)
+    wrapped: object = state.get(_TRAINING_MODEL_ENTRY)
+    if isinstance(wrapped, Mapping):
+        return _from_training_checkpoint(wrapped)
     return state
+
+
+_TRAINING_MODEL_ENTRY = "model"
+_TRAINING_KEY_MAP = (("model.visual.", "backbone.visual."), ("fc.", "head."))
+_TRAINING_DROPPED_PREFIX = "model."
+
+
+def _from_training_checkpoint(model: Mapping[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+    # Mavali et al. save the whole CLIP model beside the linear head; the detector keeps only
+    # the image tower, so the text tower and logit scale are dropped.
+    state: dict[str, torch.Tensor] = {}
+    for key, value in model.items():
+        renamed = _training_key(key)
+        if renamed is not None:
+            state[renamed] = value
+    return state
+
+
+def _training_key(key: str) -> str | None:
+    for source, target in _TRAINING_KEY_MAP:
+        if key.startswith(source):
+            return target + key.removeprefix(source)
+    return None if key.startswith(_TRAINING_DROPPED_PREFIX) else key
 
 
 def _from_commfor_release(state: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
