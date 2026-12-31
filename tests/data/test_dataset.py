@@ -196,3 +196,67 @@ def test_image_dataset_passes_resize_side_to_load_canvas(
     expected = load_canvas(tmp_path / "fake" / "b.png", 16, resize_side=20)
     assert torch.equal(image, expected)
     assert not torch.equal(image, load_canvas(tmp_path / "fake" / "b.png", 16))
+
+
+# --- ImageDataset with source_transform ---------------------------------------------------------
+
+
+def test_image_dataset_source_transform_sees_full_resolution_image_and_index(
+    write_png: PngWriter, tmp_path: Path
+) -> None:
+    write_png("a.png", (60, 40), seed=11)
+    write_png("b.png", (60, 40), seed=12)
+    rows = [
+        ManifestRow(path="a.png", label=0, source="s", generator="none"),
+        ManifestRow(path="b.png", label=1, source="s", generator="g"),
+    ]
+    seen: list[tuple[tuple[int, int], str, int]] = []
+
+    def record(image: Image.Image, index: int) -> Image.Image:
+        seen.append((image.size, image.mode, index))
+        return image
+
+    dataset = ImageDataset(rows, tmp_path, 20, source_transform=record)
+    dataset[1]
+    dataset[0]
+
+    assert seen == [((60, 40), "RGB", 1), ((60, 40), "RGB", 0)]
+
+
+def test_image_dataset_crops_the_source_transform_output(
+    dataset_rows: list[ManifestRow], tmp_path: Path
+) -> None:
+    def paint(image: Image.Image, index: int) -> Image.Image:
+        return Image.new("RGB", image.size, (30, 140, 220))
+
+    image, _, _ = ImageDataset(dataset_rows, tmp_path, 16, source_transform=paint)[1]
+
+    expected = torch.tensor([30, 140, 220], dtype=torch.float32).view(3, 1, 1) / 255
+    assert torch.equal(image, expected.expand(3, 16, 16))
+
+
+def test_image_dataset_cuts_the_canvas_after_the_source_transform(
+    write_png: PngWriter, tmp_path: Path
+) -> None:
+    # A 41 px width puts the crop one column off-centre, so mirroring before the crop selects
+    # different source columns than mirroring the canvas would.
+    path = write_png("a.png", (41, 30), seed=13)
+    rows = [ManifestRow(path="a.png", label=0, source="s", generator="none")]
+
+    def mirror(image: Image.Image, index: int) -> Image.Image:
+        return image.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+
+    image, _, _ = ImageDataset(rows, tmp_path, 16, source_transform=mirror)[0]
+
+    pixels = as_uint8_hwc(image)
+    assert np.array_equal(pixels, source_pixels(path)[:, ::-1][7:23, 12:28])
+    assert not np.array_equal(pixels, source_pixels(path)[7:23, 12:28][:, ::-1])
+
+
+def test_image_dataset_source_transform_none_is_the_plain_canvas(
+    dataset_rows: list[ManifestRow], tmp_path: Path
+) -> None:
+    dataset = ImageDataset(dataset_rows, tmp_path, 16, source_transform=None)
+    for i, row in enumerate(dataset_rows):
+        image, _, _ = dataset[i]
+        assert torch.equal(image, load_canvas(tmp_path / row.path, 16))

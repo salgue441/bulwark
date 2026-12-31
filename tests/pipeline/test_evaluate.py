@@ -2,7 +2,9 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
+from PIL import Image
 
 from bulwark import evaluate as evaluate_module
 from bulwark.config import (
@@ -20,6 +22,7 @@ from bulwark.data.manifest import ManifestRow, assign_splits, read_manifest, wri
 from bulwark.evaluate import load_split, run_experiment
 from bulwark.models.base import Detector
 from bulwark.models.registry import build_detector
+from bulwark.processing import Chain
 from bulwark.results import RunRecord
 from bulwark.seeding import derive_seed
 
@@ -515,3 +518,108 @@ def test_run_experiment_per_generator_keeps_the_pooled_records_unchanged(
             assert _metric(pooled, seed, chain, name) == pytest.approx(
                 _metric(pooled_only, seed, chain, name)
             )
+
+
+# --- run_experiment with processing_stage: source ---------------------------------------------
+
+
+def _at_stage(config: ExperimentConfig, stage: str) -> ExperimentConfig:
+    # Validated rather than copied, so the stage goes through the schema as a YAML file would.
+    return ExperimentConfig.model_validate({**config.model_dump(), "processing_stage": stage})
+
+
+def _source_size(config: ExperimentConfig) -> tuple[int, int]:
+    rows, root = load_split(config.data, "test")
+    sizes = set()
+    for row in rows:
+        with Image.open(root / row.path) as image:
+            sizes.add(image.size)
+    (size,) = sizes
+    return size
+
+
+def _spy_chain_input_sizes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int]]:
+    sizes: list[tuple[int, int]] = []
+    original = Chain.__call__
+
+    def spy(self: Chain, image: Image.Image, rng: np.random.Generator, /) -> Image.Image:
+        sizes.append(image.size)
+        return original(self, image, rng)
+
+    monkeypatch.setattr(Chain, "__call__", spy)
+    return sizes
+
+
+def test_run_experiment_at_source_stage_returns_one_record_per_seed_and_chain(
+    base_config: ExperimentConfig,
+) -> None:
+    config = _at_stage(base_config, "source")
+
+    records = run_experiment(config)
+
+    _assert_stamped(records, config)
+
+
+def test_run_experiment_at_source_stage_processes_full_resolution_images(
+    base_config: ExperimentConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    canvas = base_config.data.canvas
+    source_size = _source_size(base_config)
+    assert min(source_size) > canvas
+    sizes = _spy_chain_input_sizes(monkeypatch)
+
+    run_experiment(_at_stage(base_config, "source"))
+
+    assert sizes
+    assert set(sizes) == {source_size}
+
+
+def test_run_experiment_at_canvas_stage_processes_canvas_images(
+    base_config: ExperimentConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    canvas = base_config.data.canvas
+    sizes = _spy_chain_input_sizes(monkeypatch)
+
+    run_experiment(_at_stage(base_config, "canvas"))
+
+    assert sizes
+    assert set(sizes) == {(canvas, canvas)}
+
+
+def test_run_experiment_at_source_stage_runs_every_chain_once_per_test_image(
+    base_config: ExperimentConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows, _ = load_split(base_config.data, "test")
+    sizes = _spy_chain_input_sizes(monkeypatch)
+
+    run_experiment(_at_stage(base_config, "source"))
+
+    assert len(sizes) == len(base_config.seeds) * len(base_config.processing) * len(rows)
+
+
+def test_run_experiment_identity_chain_scores_the_same_at_either_stage(
+    base_config: ExperimentConfig,
+) -> None:
+    # The loaded canvas is already 8-bit, so skipping the re-quantisation at the source stage
+    # leaves an identity chain's images, and therefore its metrics, unchanged.
+    config = _with(base_config, processing={"clean": []})
+
+    at_canvas = run_experiment(_at_stage(config, "canvas"))
+    at_source = run_experiment(_at_stage(config, "source"))
+
+    for seed in config.seeds:
+        for name in ("auroc", "tpr_at_fpr"):
+            assert _metric(at_source, seed, "clean", name) == pytest.approx(
+                _metric(at_canvas, seed, "clean", name), abs=1e-9
+            )
+
+
+def test_run_experiment_at_source_stage_is_reproducible(base_config: ExperimentConfig) -> None:
+    config = _at_stage(base_config, "source")
+
+    first = run_experiment(config)
+    second = run_experiment(config)
+
+    for seed, chain in _expected_keys(config):
+        for name in ("auroc", "tpr_at_fpr"):
+            assert _metric(first, seed, chain, name) == _metric(second, seed, chain, name)

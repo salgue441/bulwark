@@ -466,6 +466,46 @@ def test_experiment_config_parses_processing_chains() -> None:
     assert config.processing["light"] == [ResizeOp(scale=0.75), JpegOp(quality=50)]
 
 
+def test_experiment_config_processing_stage_defaults_to_canvas() -> None:
+    assert make_config().processing_stage == "canvas"
+
+
+@pytest.mark.parametrize("stage", ["canvas", "source"])
+def test_experiment_config_accepts_known_processing_stages(stage: str) -> None:
+    assert make_config(processing_stage=stage).processing_stage == stage
+
+
+@pytest.mark.parametrize("stage", ["Source", "pre", "", "post"])
+def test_experiment_config_rejects_unknown_processing_stage(stage: str) -> None:
+    with pytest.raises(ValidationError) as caught:
+        make_config(processing_stage=stage)
+    _assert_rejected_value_not_field(caught.value)
+
+
+@pytest.mark.parametrize("kind", ["pgd", "di"])
+def test_source_processing_stage_rejects_an_attack(kind: str) -> None:
+    # Processing before the canvas is cut measures processing robustness only.
+    with pytest.raises(ValidationError, match="processing_stage") as caught:
+        make_config(processing_stage="source", attack={"kind": kind})
+    _assert_rejected_value_not_field(caught.value)
+
+
+def _assert_rejected_value_not_field(error: ValidationError) -> None:
+    # An unknown-field error would mean the schema has no processing_stage at all.
+    assert all(detail["type"] != "extra_forbidden" for detail in error.errors())
+
+
+def test_source_processing_stage_accepts_no_attack() -> None:
+    config = make_config(processing_stage="source", attack={"kind": "none"})
+    assert config.processing_stage == "source"
+
+
+@pytest.mark.parametrize("kind", ["pgd", "di"])
+def test_canvas_processing_stage_accepts_an_attack(kind: str) -> None:
+    config = make_config(processing_stage="canvas", attack={"kind": kind})
+    assert config.attack.kind == kind
+
+
 def test_experiment_config_forbids_unknown_fields() -> None:
     with pytest.raises(ValidationError):
         make_config(unexpected=True)
