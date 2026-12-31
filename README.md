@@ -207,6 +207,10 @@ to a config hash and commit in `results/log.jsonl`.
 
 If time runs short, input preprocessing is dropped first, then the newer generator set.
 
+**Phase 2 done:** the paper's UnivFD numbers are reproduced (clean AUROC 91.4 against 91.4,
+white-box PGD 0.0 against 0.1), and the degraded results only match when processing runs on the
+full-resolution image. Details in [docs/reproduction.md](docs/reproduction.md).
+
 ## Project layout
 
 ```
