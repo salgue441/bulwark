@@ -371,6 +371,10 @@ class ExperimentConfig(BaseModel):
         training: Head training settings.
         results_log: JSON Lines log the records are appended to.
         device: Torch device string.
+        processing_stage: ``canvas`` processes the cut (and possibly attacked) canvas;
+            ``source`` processes the full-resolution image before the canvas is cut, the order
+            Mavali et al.'s evaluation uses. ``source`` measures processing robustness only, so
+            it is rejected together with an attack.
     """
 
     model_config = _STRICT
@@ -386,6 +390,7 @@ class ExperimentConfig(BaseModel):
     training: TrainConfig = TrainConfig()
     results_log: ConfigPath = Path("results/log.jsonl")
     device: str = "cpu"
+    processing_stage: Literal["canvas", "source"] = "canvas"
 
     @field_validator("seeds")
     @classmethod
@@ -395,6 +400,15 @@ class ExperimentConfig(BaseModel):
         if len(set(seeds)) != len(seeds):
             raise ValueError(f"seeds must be unique, got {seeds}")
         return seeds
+
+    @model_validator(mode="after")
+    def _check_source_stage_has_no_attack(self) -> Self:
+        if self.processing_stage == "source" and self.attack.kind != "none":
+            raise ValueError(
+                "processing_stage 'source' processes images before the canvas is cut, where no "
+                f"attack can run; attack.kind must be 'none', got {self.attack.kind!r}"
+            )
+        return self
 
 
 def load_config(path: Path) -> ExperimentConfig:

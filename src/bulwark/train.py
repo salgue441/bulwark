@@ -17,7 +17,7 @@ from torch import nn
 from torch.utils.data import DataLoader, Dataset
 
 from bulwark.config import AugmentConfig
-from bulwark.data.dataset import ImageDataset
+from bulwark.data.dataset import ImageDataset, SourceTransform
 from bulwark.data.manifest import ManifestRow
 from bulwark.defenses.augment import RandomDegradation
 from bulwark.metrics import auroc
@@ -122,6 +122,7 @@ def make_loader(  # noqa: PLR0913 -- mirrors the documented contract; all but fo
     augment: AugmentConfig | None = None,
     seed: int = 0,
     resize_side: int | None = None,
+    source_transform: SourceTransform | None = None,
 ) -> EpochLoader:
     """Build a loader over manifest rows.
 
@@ -136,11 +137,15 @@ def make_loader(  # noqa: PLR0913 -- mirrors the documented contract; all but fo
         seed: Base seed for shuffling and augmentation.
         resize_side: Passed to :func:`~bulwark.data.dataset.load_canvas`; ``None`` keeps the
             native centre crop.
+        source_transform: Passed to :class:`~bulwark.data.dataset.ImageDataset`; runs on the
+            full-resolution image before the canvas is cut.
 
     Returns:
         A loader yielding ``(images, labels, indices)`` batches.
     """
-    base = ImageDataset(rows, root, canvas, resize_side=resize_side)
+    base = ImageDataset(
+        rows, root, canvas, resize_side=resize_side, source_transform=source_transform
+    )
     degraded = None if augment is None else _DegradedDataset(base, RandomDegradation(augment), seed)
     dataset: Dataset[Item] = base if degraded is None else degraded
     generator = torch.Generator().manual_seed(derive_seed(seed, "shuffle"))

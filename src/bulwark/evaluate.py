@@ -13,10 +13,12 @@ from pathlib import Path
 import numpy as np
 import numpy.typing as npt
 import torch
+from PIL import Image
 from torch import nn
 
 from bulwark.attacks import Attack, build_attack
 from bulwark.config import AttackConfig, DataConfig, DetectorConfig, ExperimentConfig, config_hash
+from bulwark.data.dataset import SourceTransform
 from bulwark.data.manifest import ManifestRow, assign_splits, read_manifest
 from bulwark.defenses import apply_defense
 from bulwark.metrics import MetricSummary, summarize
@@ -25,7 +27,7 @@ from bulwark.models.registry import build_detector
 from bulwark.processing import Chain, process_batch
 from bulwark.results import STAMPED_PACKAGES, RunRecord, git_state, package_versions
 from bulwark.seeding import derive_seed, seed_everything
-from bulwark.train import Batch, make_loader
+from bulwark.train import Batch, EpochLoader, make_loader
 
 type DetectorBuilder = Callable[[DetectorConfig], Detector]
 """Builds a detector from its config; injected so tests use the tiny detector."""
@@ -142,7 +144,9 @@ def run_experiment(
         ``evaluation.per_generator``, each is followed by one record per generator present among
         the generated test images, scoring that generator's images against every real image.
         Seeds and chains are in config order, generators sorted. Nothing is written; appending
-        to the log is the caller's job.
+        to the log is the caller's job. With ``processing_stage`` ``source``, each chain makes
+        its own pass over the test split, processing each full-resolution image before its
+        canvas is cut; the result is scored without being quantised again.
 
     Raises:
         ValueError: If the test split lacks one of the two classes.
@@ -192,23 +196,78 @@ def _score_seed(
 ) -> _ChainScores:
     seed_everything(seed)
     models = _build_models(config, seed, build)
+    if config.processing_stage == "source":
+        return _score_source_stage(config, rows, root, seed, models)
+    return _score_canvas_stage(config, rows, root, seed, models)
+
+
+@dataclass(frozen=True, slots=True)
+class _SourceChain:
+    """A processing chain applied to full-resolution images with per-image seeds."""
+
+    chain: Chain
+    chain_name: str
+    seed: int
+
+    def __call__(self, image: Image.Image, index: int) -> Image.Image:
+        rng = np.random.default_rng(derive_seed(self.seed, self.chain_name, index))
+        return self.chain(image, rng)
+
+
+def _score_source_stage(
+    config: ExperimentConfig,
+    rows: Sequence[ManifestRow],
+    root: Path,
+    seed: int,
+    models: _SeedModels,
+) -> _ChainScores:
+    # The config forbids an attack at this stage, so the loaded canvases are scored as they are.
     device = torch.device(config.device)
-    loader = make_loader(
-        rows,
-        root,
-        config.data.canvas,
-        batch_size=config.evaluation.batch_size,
-        shuffle=False,
-        resize_side=config.data.crop_resize_side,
-    )
+    scores: _ChainScores = {}
+    for name, specs in config.processing.items():
+        transform = _SourceChain(Chain.from_specs(specs), name, seed)
+        chain_scores, chain_labels = scores[name] = ([], [])
+        for batch in _test_loader(config, rows, root, source_transform=transform):
+            chain_scores.append(_score(models.defended, batch[0].to(device)))
+            chain_labels.append(batch[1].cpu().numpy().astype(np.int_))
+    return scores
+
+
+def _score_canvas_stage(
+    config: ExperimentConfig,
+    rows: Sequence[ManifestRow],
+    root: Path,
+    seed: int,
+    models: _SeedModels,
+) -> _ChainScores:
+    device = torch.device(config.device)
     scores: _ChainScores = {name: ([], []) for name in config.processing}
-    for batch in loader:
+    for batch in _test_loader(config, rows, root):
         adversarial = _attack_targets(models.attack, config.attack, batch, device)
         for name, (chain_scores, chain_labels) in scores.items():
             processed = _process(config, name, adversarial, batch[2], seed)
             chain_scores.append(_score(models.defended, processed.to(device)))
             chain_labels.append(batch[1].cpu().numpy().astype(np.int_))
     return scores
+
+
+def _test_loader(
+    config: ExperimentConfig,
+    rows: Sequence[ManifestRow],
+    root: Path,
+    *,
+    source_transform: SourceTransform | None = None,
+) -> EpochLoader:
+    # The evaluation loader never shuffles, so scores stay in row order.
+    return make_loader(
+        rows,
+        root,
+        config.data.canvas,
+        batch_size=config.evaluation.batch_size,
+        shuffle=False,
+        resize_side=config.data.crop_resize_side,
+        source_transform=source_transform,
+    )
 
 
 def _build_models(config: ExperimentConfig, seed: int, build: DetectorBuilder) -> _SeedModels:

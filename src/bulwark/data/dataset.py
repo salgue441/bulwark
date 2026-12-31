@@ -1,6 +1,6 @@
 """Canvas loading and the torch dataset over manifest rows."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import torch
@@ -9,6 +9,9 @@ from torch.utils.data import Dataset
 
 from bulwark.data.manifest import ManifestRow
 from bulwark.processing import to_tensor
+
+type SourceTransform = Callable[[Image.Image, int], Image.Image]
+"""Maps a full-resolution RGB image and its dataset index to the image the canvas is cut from."""
 
 
 def load_canvas(path: Path, canvas: int, *, resize_side: int | None = None) -> torch.Tensor:
@@ -35,8 +38,15 @@ def load_canvas(path: Path, canvas: int, *, resize_side: int | None = None) -> t
     Raises:
         OSError: If the file cannot be opened as an image.
     """
+    return _cut_canvas(_open_rgb(path), canvas, resize_side)
+
+
+def _open_rgb(path: Path) -> Image.Image:
     with Image.open(path) as source:
-        image = source.convert("RGB")
+        return source.convert("RGB")
+
+
+def _cut_canvas(image: Image.Image, canvas: int, resize_side: int | None) -> torch.Tensor:
     if resize_side is None:
         image = _upscale_to_cover(image, canvas)
     else:
@@ -68,6 +78,9 @@ class ImageDataset(Dataset[tuple[torch.Tensor, int, int]]):
         root: Directory the row paths are relative to.
         canvas: Canvas side passed to :func:`load_canvas`.
         resize_side: Passed to :func:`load_canvas`; ``None`` keeps the native centre crop.
+        source_transform: If given, ``source_transform(image, index)`` runs on the
+            full-resolution RGB image before the canvas is cut, exactly as :func:`load_canvas`
+            would cut it.
     """
 
     def __init__(
@@ -77,12 +90,14 @@ class ImageDataset(Dataset[tuple[torch.Tensor, int, int]]):
         canvas: int,
         *,
         resize_side: int | None = None,
+        source_transform: SourceTransform | None = None,
     ) -> None:
         """Store the rows; images are loaded lazily per item."""
         self.rows = list(rows)
         self.root = root
         self.canvas = canvas
         self.resize_side = resize_side
+        self.source_transform = source_transform
 
     def __len__(self) -> int:
         """Number of rows."""
@@ -91,5 +106,10 @@ class ImageDataset(Dataset[tuple[torch.Tensor, int, int]]):
     def __getitem__(self, index: int) -> tuple[torch.Tensor, int, int]:
         """Load row ``index`` as ``(image, label, index)``."""
         row = self.rows[index]
-        image = load_canvas(self.root / row.path, self.canvas, resize_side=self.resize_side)
-        return image, row.label, index
+        return self._load(self.root / row.path, index), row.label, index
+
+    def _load(self, path: Path, index: int) -> torch.Tensor:
+        if self.source_transform is None:
+            return load_canvas(path, self.canvas, resize_side=self.resize_side)
+        source = self.source_transform(_open_rgb(path), index)
+        return _cut_canvas(source, self.canvas, self.resize_side)

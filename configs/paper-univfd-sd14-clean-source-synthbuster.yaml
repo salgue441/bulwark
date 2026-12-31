@@ -1,0 +1,32 @@
+# Order control for the degraded reproduction: identical to paper-univfd-sd14-clean-synthbuster.yaml
+# except that every chain runs on the full-resolution image before the 256 squash and 224 crop,
+# as the paper's evaluation does. Comparing the two isolates the effect of pipeline order.
+name: paper-univfd-sd14-clean-source-synthbuster
+seeds: [0, 1, 2]
+device: cuda
+data:
+  manifest: data/synthbuster_500/manifest.csv
+  canvas: 224
+  canvas_mode: resize_crop
+  resize_side: 256
+  splits: {train: 0.0, val: 0.0, test: 1.0}
+detector:
+  name: univfd
+  pretrained: false
+  checkpoint: weights/aigi-break/ojha-sd14.pth
+attack:
+  kind: none
+processing:
+  none: []
+  medium: [{op: resize, scale: 0.75}, {op: jpeg, quality: 50}]
+  high:
+    - {op: jpeg, quality: 20}
+    - {op: noise, std: 0.1}
+    - {op: blur, sigma: 1.0}
+    - {op: resize, scale: 0.5}
+evaluation:
+  target_fpr: 0.05
+  bootstrap: 1000
+  batch_size: 4
+processing_stage: source
+results_log: results/paper-repro.jsonl
